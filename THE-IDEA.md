@@ -14,7 +14,7 @@ An angry goblin leader. In other apps, Jake says one thing to him and he jumps s
 
 **The vibe.** How the character is. It is continual: it stays on, every turn, until Jake changes it.
 
-**The box with the lock.** Beside the box for what Jake says and does, there is a second box for the instructions of what the character will do. Unlocked, the instructions are for one turn and then clear. Locked, they stay for every turn until Jake unlocks it. In SillyTavern, Jake had to write these inside his own message.
+**Direction.** Beside the You box, for what Jake says and does, is the Direction box, for the instructions of what the character will do. It has a padlock. Unlocked, the direction is for one turn and then clears. Locked, it stays for every turn until Jake unlocks it. In SillyTavern, Jake had to write this inside his own message.
 
 ## How it reaches the model
 
@@ -23,10 +23,10 @@ Each turn is put together in this order:
 1. The system prompt and the character.
 2. The story so far, ending with what Jake just said.
 3. The vibe, as its own system message.
-4. The instructions from the box, if there are any, as their own system message.
+4. The direction, if there is one, as its own system message.
 5. The start of the character's reply, left open for the model to carry on.
 
-The vibe and the instructions are put in fresh every turn and never saved into the story. When the vibe changes, the old one is gone completely.
+The vibe and the direction are put in fresh every turn and never saved into the story. When the vibe changes, the old one is gone completely.
 
 ## What it is made with
 
