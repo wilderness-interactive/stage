@@ -1,11 +1,11 @@
 use std::sync::atomic::Ordering;
 
-use gpui::{Context, Entity, px};
+use gpui::{Context, Entity, Focusable, Window, px};
 use gpui_ce_elements::editable_text::EditableTextState;
 
 use crate::{
     model_system::{News, Order},
-    stage::{Direction, ModelCondition, Padlock, Stage, Trouble},
+    stage::{Direction, ModelCondition, Padlock, Panel, Stage, Trouble},
     story_file::StoryFile,
     turn::{Message, Speaker, Turn},
 };
@@ -74,6 +74,22 @@ pub fn turn_padlock(stage: &mut Stage, cx: &mut Context<Stage>) {
     cx.notify();
 }
 
+pub fn open_or_close(
+    stage: &mut Stage,
+    panel: Panel,
+    window: &mut Window,
+    cx: &mut Context<Stage>,
+) {
+    stage.open_panel = (stage.open_panel != Some(panel)).then_some(panel);
+    let writing = match stage.open_panel {
+        Some(Panel::Character) => &stage.character,
+        Some(Panel::Vibe) => &stage.vibe,
+        None => &stage.you,
+    };
+    window.focus(&writing.focus_handle(cx), cx);
+    cx.notify();
+}
+
 pub fn hear(stage: &mut Stage, news: News, cx: &mut Context<Stage>) {
     let Some(model) = &mut stage.model else {
         return;
@@ -105,6 +121,7 @@ pub fn hear(stage: &mut Stage, news: News, cx: &mut Context<Stage>) {
             if below < px(40.0) {
                 stage.story_scroll.scroll_to_bottom();
             }
+            save(stage, cx);
         }
         News::ReplyFinished => {
             if let Some(Message {

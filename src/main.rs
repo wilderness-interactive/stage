@@ -89,8 +89,12 @@ fn main() {
                     padlock: Padlock::Unlocked,
                 });
                 let mut writing = |words: String| {
-                    let writing =
-                        cx.new(|cx| EditableTextState::new(StringStorage::from(words), cx));
+                    let writing = cx.new(|cx| {
+                        let end = words.len();
+                        let mut writing = EditableTextState::new(StringStorage::from(words), cx);
+                        writing.move_to(end, cx);
+                        writing
+                    });
                     cx.subscribe(&writing, |stage: &mut Stage, _, _: &TextChanged, cx| {
                         play_system::save(stage, cx);
                         cx.notify();

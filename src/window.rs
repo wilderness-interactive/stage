@@ -1,9 +1,9 @@
 use std::ops::Range;
 
 use gpui::{
-    Context, Entity, Focusable, FontStyle, FontWeight, HighlightStyle, Hsla, SharedString,
-    Stateful, StyledText, Window, actions, div, linear_color_stop, linear_gradient, prelude::*, px,
-    rgb, rgb_to_hsla, rgba,
+    Context, Entity, FontStyle, FontWeight, HighlightStyle, Hsla, SharedString, Stateful,
+    StyledText, Window, actions, div, linear_color_stop, linear_gradient, prelude::*, px, rgb,
+    rgb_to_hsla, rgba,
 };
 use gpui_ce_elements::editable_text::{EditableTextState, text_area, text_input};
 
@@ -187,22 +187,28 @@ impl StageWindow {
     }
 
     fn model_chip(&self, stage: &Stage, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let name = match &stage.model {
+        let (name, condition) = match &stage.model {
             Some(model) => {
                 let file = model.path.file_stem().unwrap_or(model.path.as_os_str());
-                let file = file.to_string_lossy();
-                match model.condition {
-                    ModelCondition::Loading { percent } => format!("{file}, loading {percent}%"),
-                    ModelCondition::Failed => format!("{file}, not loaded"),
-                    ModelCondition::Ready | ModelCondition::Replying { .. } => file.into_owned(),
-                }
+                let condition = match model.condition {
+                    ModelCondition::Loading { percent } => Some(format!("loading {percent}%")),
+                    ModelCondition::Failed => Some("not loaded".to_owned()),
+                    ModelCondition::Ready | ModelCondition::Replying { .. } => None,
+                };
+                (file.to_string_lossy().into_owned(), condition)
             }
-            None => "Choose a model".to_owned(),
+            None => ("Choose a model".to_owned(), None),
         };
 
         chip("model")
             .max_w(px(360.0))
             .child(div().truncate().child(name))
+            .children(condition.map(|condition| {
+                div()
+                    .flex_shrink_0()
+                    .text_color(rgba(TERRACOTTA))
+                    .child(condition)
+            }))
             .on_click(cx.listener(|window, _, _, cx| {
                 window.stage.update(cx, model_picker::choose_model);
             }))
@@ -216,7 +222,6 @@ impl StageWindow {
         words: &Entity<EditableTextState>,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let focus = words.focus_handle(cx);
         let words: SharedString = words.read(cx).as_str().trim().replace('\n', " ").into();
 
         chip(name)
@@ -230,11 +235,7 @@ impl StageWindow {
             })
             .on_click(cx.listener(move |stage_window, _, window, cx| {
                 stage_window.stage.update(cx, |stage, cx| {
-                    stage.open_panel = (stage.open_panel != Some(panel)).then_some(panel);
-                    if stage.open_panel.is_some() {
-                        window.focus(&focus, cx);
-                    }
-                    cx.notify();
+                    play_system::open_or_close(stage, panel, window, cx);
                 });
             }))
     }
