@@ -1,0 +1,38 @@
+# The idea
+
+## Why it exists
+
+Jake plays text adventures with a local model. In SillyTavern, the character went along with absolutely everything, which made it useless for an adventure. That is the only reason this app exists.
+
+In his words: "it's more like directing your own movie while playing."
+
+## The goblin
+
+An angry goblin leader is guarding a chest. In other apps, Jake says one thing to him and he jumps straight into action. Here he stands his ground, scowls and stays wary unless Jake makes a move, and the two of them can have multiple exchanges.
+
+A character has a will of his own. He can refuse, argue, bargain, distrust, bluff, walk away, or be won over for a reason.
+
+## The core things
+
+**The vibe.** How the character is right now: wary, amused, grieving, spoiling for a fight. Jake picks it, and it stays until he picks another. The model does not move it along by itself. Vibes are kept in a list, ready to pick from, and Jake can write his own.
+
+**The stance.** The vibe made particular to this character in this scene. It has a bearing (wary, scowling, holding his ground) and what it holds until (someone draws steel or touches the chest). It is pinned beside the character during play, and Jake can rewrite it at any time.
+
+**The two boxes.** The left box is what Jake says and does. The right box is the direction: what the character does next, told to the model and kept out of the story. Left empty, the character is led by the model.
+
+**The lock.** The direction box has a lock. Unlocked, a direction is for one turn and then clears. Locked, it stays for every turn until Jake unlocks it.
+
+## How it reaches the model
+
+The steady parts go first: the world, the character, the story so far. The vibe, the stance and the direction go last, nearest to the reply, because that is where they carry the most weight. It also keeps replies quick, because only the end changes between turns.
+
+## What it is made with
+
+- Rust and GPUI, quick to open and quick to type in.
+- The model runs inside the app. Muse is the first one.
+- It starts empty. The goblin is its first character.
+
+## Still for Jake to rule
+
+- Whether the vibe and the stance are two things, or one thing with a ready-made list to pick from.
+- What the app is called.
