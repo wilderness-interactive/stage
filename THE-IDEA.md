@@ -16,6 +16,10 @@ An angry goblin leader. In other apps, Jake says one thing to him and he jumps s
 
 **Direction.** Beside the You box, for what Jake says and does, is the Direction box, for the instructions of what the character will do. It has a padlock. Unlocked, the direction is for one turn and then clears. Locked, it stays for every turn until Jake unlocks it. In SillyTavern, Jake had to write this inside his own message.
 
+**The model selector.** It is built in, and the path to the model is chosen there.
+
+**The layout.** Similar to Moescape's.
+
 ## How it reaches the model
 
 Each turn is put together in this order:
