@@ -1,4 +1,4 @@
-# The idea
+# Stage
 
 ## Why it exists
 
@@ -16,11 +16,22 @@ A character has a will of his own. He can refuse, argue, bargain, distrust, bluf
 
 **The vibe.** How the character is right now: wary, amused, grieving, spoiling for a fight. Jake picks it, and it stays until he picks another. The model does not move it along by itself. Vibes are kept in a list, ready to pick from, and Jake can write his own.
 
-**The stance.** The vibe made particular to this character in this scene. It has a bearing (wary, scowling, holding his ground) and what it holds until (someone draws steel or touches the chest). It is pinned beside the character during play, and Jake can rewrite it at any time.
+**The stance.** The vibe made particular to this character in this scene. It has a status (high or low), a bearing (wary, scowling, holding his ground) and what it holds until (someone draws steel or touches the chest). It is pinned beside the character during play, and Jake can rewrite it at any time.
 
 **The two boxes.** The left box is what Jake says and does. The right box is the direction: what the character does next, told to the model and kept out of the story. Left empty, the character is led by the model.
 
 **The lock.** The direction box has a lock. Unlocked, a direction is for one turn and then clears. Locked, it stays for every turn until Jake unlocks it.
+
+## From Keith Johnstone
+
+Jake likes Keith Johnstone, who wrote *Impro*. Two things of his belong here.
+
+**Status.** Status is something a character does, and it is a see-saw: when one goes up, the other goes down. A goblin playing high keeps still, holds your eye and takes his time answering. He can be shifted by going higher than him, or by going so low that he gets careless.
+
+**Refuse the man, accept the scene.** A character can say no to Jake and still move the story on. This is a standing line that every character gets.
+
+> "Give me the chest."
+> "The last man who asked me that is holding the door open." You look back. He is, too.
 
 ## How it reaches the model
 
@@ -35,4 +46,3 @@ The steady parts go first: the world, the character, the story so far. The vibe,
 ## Still for Jake to rule
 
 - Whether the vibe and the stance are two things, or one thing with a ready-made list to pick from.
-- What the app is called.
