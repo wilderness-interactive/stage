@@ -37,6 +37,18 @@ Jake likes Keith Johnstone, who wrote *Impro*. Two things of his belong here.
 
 The steady parts go first: the world, the character, the story so far. The vibe, the stance and the direction go last, nearest to the reply, because that is where they carry the most weight. It also keeps replies quick, because only the end changes between turns.
 
+Each turn is put together in this order:
+
+1. The system prompt and the character.
+2. The story so far, ending with what Jake just said.
+3. The stance, as its own system message.
+4. The direction, if there is one, as its own system message.
+5. The start of the character's reply, left open for the model to carry on.
+
+The stance and the direction are put in fresh every turn and never saved into the story. When the stance changes, the old one is gone completely.
+
+A stance is written with "he", not the character's name, and describes his manner, not props. "He gives nothing away" works better than "he grips his axe", because a named prop turns up in every reply.
+
 ## What it is made with
 
 - Rust and GPUI, quick to open and quick to type in.
