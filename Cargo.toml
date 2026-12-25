@@ -2,6 +2,7 @@
 name = "stage"
 version = "0.1.0"
 edition = "2024"
+license-file = "LICENSE"
 
 [dependencies]
 gpui = { package = "gpui-ce", version = "0.3" }
