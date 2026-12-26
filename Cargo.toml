@@ -2,6 +2,8 @@
 name = "stage"
 version = "0.1.0"
 edition = "2024"
+description = "Text adventures with a character who doesn't just go along with you"
+repository = "https://github.com/wilderness-interactive/stage"
 license-file = "LICENSE"
 
 [dependencies]

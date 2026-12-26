@@ -43,4 +43,4 @@ Rust and GPUI. The model runs inside the app, and Muse is the first one.
 
 ## Building it
 
-Only what Jake has asked for goes in. An idea from a model is put to him first, and is not written here or built until he says yes.
+Jake says what Stage is and what it must be. On 26 December 2026 he said that any cool features may be built.
