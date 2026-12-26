@@ -17,7 +17,7 @@ Use the appropriate recipient for each message:
 
 # Valid recipients: "self", "commentary", "user"."##;
 
-const THE_USER_SPEAKS_FOR_THEMSELVES: &str = "Show what comes of what the user's person did this turn, through to how it turns out. Never write a line of speech for the user's person: where they must have said something, tell it in a few words and go on. Then stop, at the point where the user would answer.";
+const THE_USER_SPEAKS_FOR_THEMSELVES: &str = "Go straight to what comes of what the user's person just said and did, and show it through to how it turns out. Do not repeat their words back, and do not give them new ones. Stop where the user would answer.";
 
 pub enum Part {
     Heading(String),
