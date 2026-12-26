@@ -8,8 +8,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     model_system::Order,
-    stage::{Model, ModelCondition, Stage, Trouble},
+    play_system,
+    stage::{Model, ModelCondition, Stage},
     story_file::folder,
+    tokens::Percent,
+    trouble::{FilePickerSaid, Trouble},
+    trouble_log,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -17,12 +21,16 @@ struct Remembered {
     model: PathBuf,
 }
 
+enum Picked {
+    Model(PathBuf),
+    Nothing,
+    NotOpened(FilePickerSaid),
+}
+
 pub fn choose_model(stage: &mut Stage, cx: &mut Context<Stage>) {
     if let Some(Model {
         condition:
-            ModelCondition::Loading { .. }
-            | ModelCondition::Replying { .. }
-            | ModelCondition::LeavingStory,
+            ModelCondition::Loading(_) | ModelCondition::Replying { .. } | ModelCondition::LeavingStory,
         ..
     }) = stage.model
     {
@@ -37,48 +45,57 @@ pub fn choose_model(stage: &mut Stage, cx: &mut Context<Stage>) {
     });
     cx.spawn(async move |stage, cx| {
         let picked = match picker.await {
-            Ok(Ok(Some(paths))) => paths.into_iter().next().ok_or(None),
-            Ok(Ok(None)) => Err(None),
-            Ok(Err(error)) => Err(Some(error.to_string())),
-            Err(error) => Err(Some(error.to_string())),
+            Ok(Ok(Some(paths))) => match paths.into_iter().next() {
+                Some(path) => Picked::Model(path),
+                None => Picked::Nothing,
+            },
+            Ok(Ok(None)) => Picked::Nothing,
+            Ok(Err(error)) => Picked::NotOpened(FilePickerSaid(error.to_string())),
+            Err(error) => Picked::NotOpened(FilePickerSaid(error.to_string())),
         };
         stage
             .update(cx, |stage, cx| {
                 match picked {
-                    Ok(path) => {
-                        if let Err(error) = remember(&path) {
-                            stage.trouble = Some(Trouble::ModelNotRemembered(error));
-                        }
+                    Picked::Model(path) => {
+                        let remembered = remember(&path);
                         load(stage, path);
+                        if let Err(error) = remembered {
+                            trouble_log::raise(stage, Trouble::ModelNotRemembered(error));
+                        }
                     }
-                    Err(Some(error)) => stage.trouble = Some(Trouble::FilePicker(error)),
-                    Err(None) => {}
+                    Picked::Nothing => {}
+                    Picked::NotOpened(said) => {
+                        trouble_log::raise(stage, Trouble::FilePickerNotOpened(said));
+                    }
                 }
                 cx.notify();
             })
-            .ok();
+            .ok(); // the window closed while the picker was open
     })
     .detach();
 }
 
 pub fn load(stage: &mut Stage, path: PathBuf) {
-    if stage
-        .orders
-        .try_send(Order::LoadModel(path.clone()))
-        .is_ok()
-    {
-        stage.trouble = None;
-        stage.model = Some(Model {
-            path,
-            condition: ModelCondition::Loading { percent: 0 },
-        });
+    match stage.orders.try_send(Order::LoadModel(path.clone())) {
+        Ok(()) => {
+            stage.trouble = None;
+            stage.model = Some(Model {
+                path,
+                condition: ModelCondition::Loading(Percent(0)),
+            });
+        }
+        Err(_) => play_system::model_thread_ended(stage),
     }
 }
 
-pub fn remembered() -> Result<PathBuf, io::Error> {
-    let file = fs::read(folder()?.join("model.json"))?;
+pub fn remembered() -> Result<Option<PathBuf>, io::Error> {
+    let file = match fs::read(folder()?.join("model.json")) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
     let remembered: Remembered = serde_json::from_slice(&file)?;
-    Ok(remembered.model)
+    Ok(Some(remembered.model))
 }
 
 fn remember(model: &Path) -> Result<(), io::Error> {

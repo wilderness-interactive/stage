@@ -9,6 +9,9 @@ mod play_system;
 mod shelf_system;
 mod stage;
 mod story_file;
+mod tokens;
+mod trouble;
+mod trouble_log;
 mod turn;
 mod window;
 
@@ -24,12 +27,16 @@ use gpui::{
 use gpui_ce_elements::editable_text::actions::{DEFAULT_INPUT_CONTEXT, default_bindings};
 
 use crate::{
-    stage::{Direction, Luck, Padlock, Stage, Trouble},
+    stage::{CharacterBox, Direction, DirectionBox, Luck, Padlock, Stage, VibeBox, YouBox},
     story_file::{ShelvedStory, StoryFile},
+    trouble::{Trouble, WindowSaid},
+    turn::{Character, DirectionWords, Vibe, YourWords},
     window::{Say, StageWindow},
 };
 
 fn main() {
+    trouble_log::write_down_crashes();
+
     let (orders, orders_to_the_model) = async_channel::unbounded();
     let (news_from_the_model, news) = async_channel::unbounded();
     let stop = Arc::new(AtomicBool::new(false));
@@ -55,22 +62,34 @@ fn main() {
                         let heard =
                             stage.update(cx, |stage, cx| play_system::hear(stage, news, cx));
                         if heard.is_err() {
-                            break;
+                            return;
                         }
                     }
+                    stage
+                        .update(cx, |stage: &mut Stage, cx| {
+                            play_system::model_thread_ended(stage);
+                            cx.notify();
+                        })
+                        .ok(); // the window has closed
                 })
                 .detach();
 
                 cx.spawn(async move |stage, cx| {
                     while let Ok(error) = saving_troubles.recv().await {
                         let shown = stage.update(cx, |stage: &mut Stage, cx| {
-                            stage.trouble = Some(Trouble::StoryNotSaved(error));
+                            trouble_log::raise(stage, Trouble::StoryNotSaved(error));
                             cx.notify();
                         });
                         if shown.is_err() {
-                            break;
+                            return;
                         }
                     }
+                    stage
+                        .update(cx, |stage: &mut Stage, cx| {
+                            trouble_log::raise(stage, Trouble::SavingThreadEnded);
+                            cx.notify();
+                        })
+                        .ok(); // the window has closed
                 })
                 .detach();
 
@@ -83,11 +102,11 @@ fn main() {
                     ShelvedStory {
                         file_name: story_file::new_file_name(),
                         story: StoryFile {
-                            character: String::new(),
-                            vibe: String::new(),
+                            character: Character(String::new()),
+                            vibe: Vibe(String::new()),
                             story: Vec::new(),
-                            you: String::new(),
-                            direction: String::new(),
+                            you: YourWords(String::new()),
+                            direction: DirectionWords(String::new()),
                             padlock: Padlock::Unlocked,
                             luck: Luck::Off,
                         },
@@ -100,16 +119,16 @@ fn main() {
                     model: None,
                     shelf,
                     file_name,
-                    character: shelf_system::writing(story.character, cx),
-                    vibe: shelf_system::writing(story.vibe, cx),
+                    character: CharacterBox(shelf_system::writing(story.character.0, cx)),
+                    vibe: VibeBox(shelf_system::writing(story.vibe.0, cx)),
                     story: story.story,
-                    you: shelf_system::writing(story.you, cx),
+                    you: YouBox(shelf_system::writing(story.you.0, cx)),
                     direction: Direction {
-                        words: shelf_system::writing(story.direction, cx),
+                        words: DirectionBox(shelf_system::writing(story.direction.0, cx)),
                         padlock: story.padlock,
                     },
                     luck: story.luck,
-                    trouble,
+                    trouble: None,
                     open_panel: None,
                     story_scroll: ScrollHandle::new(),
                     orders,
@@ -117,8 +136,15 @@ fn main() {
                     stop,
                 };
                 stage.story_scroll.scroll_to_bottom();
-                if let Ok(model) = model_picker::remembered() {
-                    model_picker::load(&mut stage, model);
+                match model_picker::remembered() {
+                    Ok(Some(model)) => model_picker::load(&mut stage, model),
+                    Ok(None) => {}
+                    Err(error) => {
+                        trouble_log::raise(&mut stage, Trouble::RememberedModelNotRead(error));
+                    }
+                }
+                if let Some(trouble) = trouble {
+                    trouble_log::raise(&mut stage, trouble);
                 }
                 stage
             });
@@ -131,14 +157,17 @@ fn main() {
                     ..TitlebarOptions::default()
                 }));
             let opened = cx.open_window(options, |window, cx| {
-                window.focus(&stage.read(cx).you.focus_handle(cx), cx);
+                window.focus(&stage.read(cx).you.0.focus_handle(cx), cx);
                 cx.new(|cx| {
                     cx.observe(&stage, |_, _, cx| cx.notify()).detach();
                     StageWindow { stage }
                 })
             });
             if let Err(error) = opened {
-                eprintln!("The window did not open: {error}");
+                let trouble = Trouble::WindowNotOpened(WindowSaid(error.to_string()));
+                if let Err(error) = trouble_log::write(&trouble) {
+                    eprintln!("{trouble}\nThis could not be written to stage.log: {error}");
+                }
                 cx.quit();
             }
             cx.activate(true);

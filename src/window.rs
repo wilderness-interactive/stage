@@ -1,28 +1,40 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, Context, ElementId, Entity, FontStyle, FontWeight, HighlightStyle, Hsla,
+    AnyElement, Context, ElementId, Entity, FontStyle, FontWeight, HighlightStyle, Rgba,
     SharedString, Stateful, StyledText, Window, actions, div, linear_color_stop, linear_gradient,
-    prelude::*, px, rgb, rgb_to_hsla, rgba,
+    prelude::*, px, rgb_to_hsla, rgba,
 };
 use gpui_ce_elements::editable_text::{EditableTextState, text_area, text_input};
 
 use crate::{
     model_picker, play_system, shelf_system,
-    stage::{Luck, Model, ModelCondition, Padlock, Panel, Stage, Trouble},
-    story_file::StoryNotOpened,
-    turn::{Message, Roll, Speaker},
+    stage::{Luck, Model, ModelCondition, Padlock, Panel, Stage},
+    trouble::Trouble,
+    turn::{Message, Roll},
 };
 
-const BACKGROUND: u32 = 0x1a1c1e;
-const CHARACTER_BUBBLE: u32 = 0x000000d9;
-const CHARACTER_WORDS: u32 = 0xf0f0f0e6;
-const CHARACTER_ACTIONS: u32 = 0xb0d8fbff;
-const YOUR_BUBBLE: u32 = 0xf0f0f0d9;
-const YOUR_WORDS: u32 = 0x000000ff;
-const YOUR_ACTIONS: u32 = 0x44729cff;
-const QUIET: u32 = 0xf0f0f099;
-const TERRACOTTA: u32 = 0xe2725bff;
+#[derive(Clone, Copy)]
+struct Color(u32); // red, green, blue, alpha
+
+impl Color {
+    fn paint(self) -> Rgba {
+        rgba(self.0)
+    }
+}
+
+const BACKGROUND: Color = Color(0x1a1c1eff);
+const CHARACTER_BUBBLE: Color = Color(0x000000d9);
+const CHARACTER_WORDS: Color = Color(0xf0f0f0e6);
+const CHARACTER_ACTIONS: Color = Color(0xb0d8fbff);
+const YOUR_BUBBLE: Color = Color(0xf0f0f0d9);
+const YOUR_WORDS: Color = Color(0x000000ff);
+const YOUR_ACTIONS: Color = Color(0x44729cff);
+const QUIET: Color = Color(0xf0f0f099);
+const TERRACOTTA: Color = Color(0xe2725bff);
+const POINTED_AT: Color = Color(0xf0f0f01a);
+const SHADOW: Color = Color(0x000000b3);
+const CLEAR: Color = Color(0x00000000);
 
 const ICONS: &str = "Segoe MDL2 Assets";
 const SEND: &str = "\u{E724}";
@@ -75,8 +87,8 @@ impl Render for StageWindow {
             .flex()
             .gap(px(8.0))
             .child(self.model_chip(stage, cx))
-            .child(self.panel_chip(stage, Panel::Character, "Character", &stage.character, cx))
-            .child(self.panel_chip(stage, Panel::Vibe, "Vibe", &stage.vibe, cx))
+            .child(self.panel_chip(stage, Panel::Character, "Character", &stage.character.0, cx))
+            .child(self.panel_chip(stage, Panel::Vibe, "Vibe", &stage.vibe.0, cx))
             .child(self.story_chip(stage, cx));
 
         div()
@@ -89,8 +101,8 @@ impl Render for StageWindow {
             .flex()
             .flex_col()
             .items_center()
-            .bg(rgb(BACKGROUND))
-            .text_color(rgba(CHARACTER_WORDS))
+            .bg(BACKGROUND.paint())
+            .text_color(CHARACTER_WORDS.paint())
             .text_size(px(14.0))
             .line_height(px(21.0))
             .child(story)
@@ -118,8 +130,8 @@ impl Render for StageWindow {
                     .h(px(72.0))
                     .bg(linear_gradient(
                         180.0,
-                        linear_color_stop(rgba(0x000000b3), 0.0),
-                        linear_color_stop(rgba(0x00000000), 1.0),
+                        linear_color_stop(SHADOW.paint(), 0.0),
+                        linear_color_stop(CLEAR.paint(), 1.0),
                     )),
             )
     }
@@ -146,9 +158,7 @@ impl StageWindow {
             )),
             Some(Model {
                 condition:
-                    ModelCondition::Loading { .. }
-                    | ModelCondition::LeavingStory
-                    | ModelCondition::Failed,
+                    ModelCondition::Loading(_) | ModelCondition::LeavingStory | ModelCondition::Failed,
                 ..
             })
             | None => icon_button("send", SEND, QUIET),
@@ -162,9 +172,9 @@ impl StageWindow {
         writing_box(px(456.0))
             .child(
                 text_input(writing_id("you", stage))
-                    .state(stage.you.downgrade())
+                    .state(stage.you.0.downgrade())
                     .placeholder("You")
-                    .placeholder_color(rgba(QUIET))
+                    .placeholder_color(QUIET.paint())
                     .caret_blink_interval_500ms()
                     .flex_1()
                     .min_h(px(21.0))
@@ -192,9 +202,9 @@ impl StageWindow {
         writing_box(px(304.0))
             .child(
                 text_input(writing_id("direction", stage))
-                    .state(stage.direction.words.downgrade())
+                    .state(stage.direction.words.0.downgrade())
                     .placeholder("Direction")
-                    .placeholder_color(rgba(QUIET))
+                    .placeholder_color(QUIET.paint())
                     .caret_blink_interval_500ms()
                     .flex_1()
                     .min_h(px(21.0))
@@ -214,7 +224,7 @@ impl StageWindow {
             Some(model) => {
                 let file = model.path.file_stem().unwrap_or(model.path.as_os_str());
                 let condition = match model.condition {
-                    ModelCondition::Loading { percent } => Some(format!("loading {percent}%")),
+                    ModelCondition::Loading(percent) => Some(format!("loading {}%", percent.0)),
                     ModelCondition::Failed => Some("not loaded".to_owned()),
                     ModelCondition::Ready
                     | ModelCondition::Replying { .. }
@@ -231,7 +241,7 @@ impl StageWindow {
             .children(condition.map(|condition| {
                 div()
                     .flex_shrink_0()
-                    .text_color(rgba(TERRACOTTA))
+                    .text_color(TERRACOTTA.paint())
                     .child(condition)
             }))
             .on_click(cx.listener(|window, _, _, cx| {
@@ -252,11 +262,11 @@ impl StageWindow {
         chip(name)
             .w(px(176.0))
             .when(stage.open_panel == Some(panel), |chip| {
-                chip.border_color(rgba(TERRACOTTA))
+                chip.border_color(TERRACOTTA.paint())
             })
             .child(div().font_weight(FontWeight::MEDIUM).child(name))
             .when(!words.is_empty(), |chip| {
-                chip.child(div().truncate().text_color(rgba(QUIET)).child(words))
+                chip.child(div().truncate().text_color(QUIET.paint()).child(words))
             })
             .on_click(cx.listener(move |stage_window, _, window, cx| {
                 stage_window.stage.update(cx, |stage, cx| {
@@ -268,7 +278,7 @@ impl StageWindow {
     fn story_chip(&self, stage: &Stage, cx: &Context<Self>) -> impl IntoElement + use<> {
         chip("Story")
             .when(stage.open_panel == Some(Panel::Stories), |chip| {
-                chip.border_color(rgba(TERRACOTTA))
+                chip.border_color(TERRACOTTA.paint())
             })
             .child(div().font_weight(FontWeight::MEDIUM).child("Story"))
             .on_click(cx.listener(|stage_window, _, window, cx| {
@@ -282,13 +292,13 @@ impl StageWindow {
         match panel {
             Panel::Character => writing_panel(
                 writing_id("character", stage),
-                &stage.character,
+                &stage.character.0,
                 "Who the character is",
             )
             .into_any_element(),
             Panel::Vibe => writing_panel(
                 writing_id("vibe", stage),
-                &stage.vibe,
+                &stage.vibe.0,
                 "How the character is, every turn, until you change it",
             )
             .into_any_element(),
@@ -298,7 +308,7 @@ impl StageWindow {
 
     fn shelf(&self, stage: &Stage, cx: &Context<Self>) -> impl IntoElement + use<> {
         let new_story = shelf_row("new story")
-            .child(div().text_color(rgba(TERRACOTTA)).child("New story"))
+            .child(div().text_color(TERRACOTTA.paint()).child("New story"))
             .on_click(cx.listener(|stage_window, _, window, cx| {
                 stage_window.stage.update(cx, |stage, cx| {
                     shelf_system::start_new_story(stage, window, cx);
@@ -306,20 +316,21 @@ impl StageWindow {
             }));
 
         let stories = stage.shelf.iter().map(|shelved| {
-            let character = shelved.story.character.trim().replace('\n', " ");
+            let character = shelved.story.character.0.trim().replace('\n', " ");
             let last_words = match shelved.story.story.last() {
-                Some(message) => message.words.replace('*', "").replace('\n', " "),
-                None => shelved.story.you.replace('\n', " "),
+                Some(Message::You { words, .. }) => words.0.replace('*', "").replace('\n', " "),
+                Some(Message::Character { words }) => words.0.replace('*', "").replace('\n', " "),
+                None => shelved.story.you.0.replace('\n', " "),
             };
             let file_name = shelved.file_name.clone();
 
-            shelf_row(shelved.file_name.clone())
+            shelf_row(shelved.file_name.0.clone())
                 .child(div().truncate().child(character))
                 .child(
                     div()
                         .truncate()
                         .text_size(px(12.0))
-                        .text_color(rgba(QUIET))
+                        .text_color(QUIET.paint())
                         .child(last_words),
                 )
                 .on_click(cx.listener(move |stage_window, _, window, cx| {
@@ -335,7 +346,7 @@ impl StageWindow {
             .max_h(px(336.0))
             .p(px(8.0))
             .rounded(px(12.0))
-            .bg(rgba(CHARACTER_BUBBLE))
+            .bg(CHARACTER_BUBBLE.paint())
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -352,7 +363,7 @@ fn shelf_row(id: impl Into<ElementId>) -> Stateful<gpui::Div> {
         .py(px(8.0))
         .rounded(px(8.0))
         .cursor_pointer()
-        .hover(|row| row.bg(rgba(0xf0f0f01a)))
+        .hover(|row| row.bg(POINTED_AT.paint()))
 }
 
 fn writing_panel(
@@ -364,12 +375,12 @@ fn writing_panel(
         .w(px(768.0))
         .p(px(16.0))
         .rounded(px(12.0))
-        .bg(rgba(CHARACTER_BUBBLE))
+        .bg(CHARACTER_BUBBLE.paint())
         .child(
             text_area(id)
                 .state(words.downgrade())
                 .placeholder(placeholder)
-                .placeholder_color(rgba(QUIET))
+                .placeholder_color(QUIET.paint())
                 .caret_blink_interval_500ms()
                 .w_full()
                 .min_h(px(126.0))
@@ -380,52 +391,58 @@ fn writing_panel(
 }
 
 fn writing_id(name: &str, stage: &Stage) -> SharedString {
-    format!("{name} {}", stage.file_name).into()
+    format!("{name} {}", stage.file_name.0).into()
 }
 
 fn bubble(message: &Message) -> impl IntoElement + use<> {
-    let (words, actions, bubble) = match message.speaker {
-        Speaker::You => (YOUR_WORDS, YOUR_ACTIONS, YOUR_BUBBLE),
-        Speaker::Character => (CHARACTER_WORDS, CHARACTER_ACTIONS, CHARACTER_BUBBLE),
-    };
+    match message {
+        Message::You { words, roll } => empty_bubble()
+            .self_end()
+            .bg(YOUR_BUBBLE.paint())
+            .text_color(YOUR_WORDS.paint())
+            .children(
+                paragraphs(&words.0).map(|paragraph| words_and_actions(paragraph, YOUR_ACTIONS)),
+            )
+            .children(roll.map(|roll| {
+                div()
+                    .self_end()
+                    .font_family(DICE)
+                    .text_size(px(20.0))
+                    .text_color(YOUR_ACTIONS.paint())
+                    .child(die(roll))
+            })),
+        Message::Character { words } => {
+            let has_speech = words.0.contains(['"', '\u{201C}']);
+            empty_bubble()
+                .self_start()
+                .bg(CHARACTER_BUBBLE.paint())
+                .text_color(CHARACTER_WORDS.paint())
+                .children(paragraphs(&words.0).map(|paragraph| {
+                    if has_speech {
+                        speech_and_narration(paragraph, CHARACTER_ACTIONS)
+                    } else {
+                        words_and_actions(paragraph, CHARACTER_ACTIONS)
+                    }
+                }))
+        }
+    }
+}
 
+fn empty_bubble() -> gpui::Div {
     div()
         .max_w(px(529.0))
         .px(px(12.0))
         .py(px(8.0))
         .rounded(px(12.0))
-        .bg(rgba(bubble))
-        .text_color(rgba(words))
         .flex()
         .flex_col()
         .gap(px(7.0))
-        .map(|bubble| match message.speaker {
-            Speaker::You => bubble.self_end(),
-            Speaker::Character => bubble.self_start(),
-        })
-        .children(
-            message
-                .words
-                .split('\n')
-                .filter(|paragraph| !paragraph.trim().is_empty())
-                .map(|paragraph| {
-                    let actions = rgb_to_hsla(rgba(actions));
-                    match message.speaker {
-                        Speaker::Character if message.words.contains(['"', '\u{201C}']) => {
-                            speech_and_narration(paragraph, actions)
-                        }
-                        Speaker::Character | Speaker::You => words_and_actions(paragraph, actions),
-                    }
-                }),
-        )
-        .children(message.roll.map(|roll| {
-            div()
-                .self_end()
-                .font_family(DICE)
-                .text_size(px(20.0))
-                .text_color(rgba(actions))
-                .child(die(roll))
-        }))
+}
+
+fn paragraphs(words: &str) -> impl Iterator<Item = &str> {
+    words
+        .split('\n')
+        .filter(|paragraph| !paragraph.trim().is_empty())
 }
 
 fn die(roll: Roll) -> &'static str {
@@ -439,7 +456,7 @@ fn die(roll: Roll) -> &'static str {
     }
 }
 
-fn speech_and_narration(paragraph: &str, color: Hsla) -> StyledText {
+fn speech_and_narration(paragraph: &str, color: Color) -> StyledText {
     let mut words = String::with_capacity(paragraph.len());
     let mut narration: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
     let mut narration_from = Some(0);
@@ -466,15 +483,15 @@ fn speech_and_narration(paragraph: &str, color: Hsla) -> StyledText {
     StyledText::new(words).with_highlights(narration)
 }
 
-fn narrated(color: Hsla) -> HighlightStyle {
+fn narrated(color: Color) -> HighlightStyle {
     HighlightStyle {
-        color: Some(color),
+        color: Some(rgb_to_hsla(color.paint())),
         font_style: Some(FontStyle::Italic),
         ..HighlightStyle::default()
     }
 }
 
-fn words_and_actions(paragraph: &str, color: Hsla) -> StyledText {
+fn words_and_actions(paragraph: &str, color: Color) -> StyledText {
     let mut words = String::with_capacity(paragraph.len());
     let mut actions: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
 
@@ -490,38 +507,14 @@ fn words_and_actions(paragraph: &str, color: Hsla) -> StyledText {
 }
 
 fn trouble(trouble: &Trouble) -> impl IntoElement + use<> {
-    let words = match trouble {
-        Trouble::Model(error) => error.to_string(),
-        Trouble::Turn(error) => error.to_string(),
-        Trouble::FilePicker(error) => format!("The file picker did not open: {error}"),
-        Trouble::ModelNotRemembered(error) => {
-            format!("The model will load, but its place was not remembered: {error}")
-        }
-        Trouble::StoriesNotOpened(stories) => stories
-            .iter()
-            .map(|story| match story {
-                StoryNotOpened::NotRead { path, error } => {
-                    format!("{} could not be read: {error}.", path.display())
-                }
-                StoryNotOpened::SetAside { error, kept } => format!(
-                    "A story did not open: {error}. It is kept at {}",
-                    kept.display()
-                ),
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Trouble::ShelfNotOpened(error) => format!("The saved stories could not be found: {error}"),
-        Trouble::StoryNotSaved(error) => format!("The story was not saved: {error}"),
-    };
-
     div()
         .w(px(768.0))
         .px(px(16.0))
         .py(px(8.0))
         .rounded(px(12.0))
         .border_1()
-        .border_color(rgba(TERRACOTTA))
-        .child(words)
+        .border_color(TERRACOTTA.paint())
+        .child(trouble.to_string())
 }
 
 fn writing_box(width: gpui::Pixels) -> gpui::Div {
@@ -533,17 +526,17 @@ fn writing_box(width: gpui::Pixels) -> gpui::Div {
         .items_end()
         .gap(px(12.0))
         .rounded(px(23.0))
-        .bg(rgba(CHARACTER_BUBBLE))
+        .bg(CHARACTER_BUBBLE.paint())
 }
 
-fn icon_button(id: &'static str, icon: &'static str, color: u32) -> Stateful<gpui::Div> {
+fn icon_button(id: &'static str, icon: &'static str, color: Color) -> Stateful<gpui::Div> {
     div()
         .id(id)
         .flex_shrink_0()
         .cursor_pointer()
         .font_family(ICONS)
         .text_size(px(16.0))
-        .text_color(rgba(color))
+        .text_color(color.paint())
         .child(icon)
 }
 
@@ -557,8 +550,8 @@ fn chip(id: &'static str) -> Stateful<gpui::Div> {
         .gap(px(8.0))
         .rounded(px(12.0))
         .border_1()
-        .border_color(rgba(0x00000000))
-        .bg(rgba(CHARACTER_BUBBLE))
+        .border_color(CLEAR.paint())
+        .bg(CHARACTER_BUBBLE.paint())
         .text_size(px(12.0))
         .line_height(px(18.0))
         .cursor_pointer()

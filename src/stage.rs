@@ -9,20 +9,21 @@ use gpui_ce_elements::editable_text::EditableTextState;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    model_error::{ModelError, TurnError},
     model_system::Order,
-    story_file::{ShelvedStory, StoryNotOpened},
-    turn::Message,
+    story_file::{ShelvedStory, StoryFileName},
+    tokens::Percent,
+    trouble::Trouble,
+    turn::{DirectionWords, Message},
 };
 
 pub struct Stage {
     pub model: Option<Model>,
     pub shelf: Vec<ShelvedStory>,
-    pub file_name: String,
-    pub character: Entity<EditableTextState>,
-    pub vibe: Entity<EditableTextState>,
+    pub file_name: StoryFileName,
+    pub character: CharacterBox,
+    pub vibe: VibeBox,
     pub story: Vec<Message>,
-    pub you: Entity<EditableTextState>,
+    pub you: YouBox,
     pub direction: Direction,
     pub luck: Luck,
     pub trouble: Option<Trouble>,
@@ -33,21 +34,29 @@ pub struct Stage {
     pub stop: Arc<AtomicBool>,
 }
 
+pub struct CharacterBox(pub Entity<EditableTextState>);
+
+pub struct VibeBox(pub Entity<EditableTextState>);
+
+pub struct YouBox(pub Entity<EditableTextState>);
+
+pub struct DirectionBox(pub Entity<EditableTextState>);
+
 pub struct Model {
     pub path: PathBuf,
     pub condition: ModelCondition,
 }
 
 pub enum ModelCondition {
-    Loading { percent: u8 },
+    Loading(Percent),
     Ready,
-    Replying { direction: Option<String> },
+    Replying { direction: Option<DirectionWords> },
     LeavingStory,
     Failed,
 }
 
 pub struct Direction {
-    pub words: Entity<EditableTextState>,
+    pub words: DirectionBox,
     pub padlock: Padlock,
 }
 
@@ -69,14 +78,4 @@ pub enum Panel {
     Character,
     Vibe,
     Stories,
-}
-
-pub enum Trouble {
-    Model(ModelError),
-    Turn(TurnError),
-    FilePicker(String),
-    ModelNotRemembered(std::io::Error),
-    StoriesNotOpened(Vec<StoryNotOpened>),
-    ShelfNotOpened(std::io::Error),
-    StoryNotSaved(std::io::Error),
 }

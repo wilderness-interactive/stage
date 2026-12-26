@@ -6,18 +6,23 @@ use llama_cpp_2::{
 };
 use tracing::subscriber::SetGlobalDefaultError;
 
+use crate::{
+    llama_log::LlamaSaid,
+    tokens::{Place, Tokens},
+};
+
 pub enum ModelError {
     LogDidNotStart(SetGlobalDefaultError),
     LlamaDidNotStart(LlamaCppError),
     NotAModel(PathBuf),
     DidNotLoad {
         path: PathBuf,
-        llama_said: String,
+        llama_said: LlamaSaid,
     },
     NoMemoryForAStory {
         path: PathBuf,
-        tokens: usize,
-        llama_said: String,
+        tokens: Tokens,
+        llama_said: LlamaSaid,
     },
 }
 
@@ -32,11 +37,7 @@ impl fmt::Display for ModelError {
                 write!(f, "{} could not be read as a GGUF model.", path.display())
             }
             ModelError::DidNotLoad { path, llama_said } => {
-                write!(
-                    f,
-                    "{} did not load. llama.cpp said: {llama_said}",
-                    path.display()
-                )
+                write!(f, "{} did not load. {llama_said}", path.display())
             }
             ModelError::NoMemoryForAStory {
                 path,
@@ -44,7 +45,7 @@ impl fmt::Display for ModelError {
                 llama_said,
             } => write!(
                 f,
-                "{} loaded, but there was no memory left for a story of {tokens} tokens. llama.cpp said: {llama_said}",
+                "{} loaded, but there was no memory left for a story of {tokens}. {llama_said}",
                 path.display()
             ),
         }
@@ -53,18 +54,21 @@ impl fmt::Display for ModelError {
 
 pub enum TurnError {
     StoryTooLong {
-        story: usize,
-        held: usize,
-        kept_for_the_reply: usize,
+        story: Tokens,
+        held: Tokens,
+        kept_for_the_reply: Tokens,
     },
     TokenDidNotFit {
-        position: usize,
+        place: Place,
         error: BatchAddError,
     },
     ReadingStopped {
-        position: usize,
+        place: Place,
         error: DecodeError,
-        llama_said: String,
+        llama_said: LlamaSaid,
+    },
+    WordsDidNotFit {
+        place: Place,
     },
     SaidNothing,
     EndOfStoryNotKept(StateSeqError),
@@ -81,19 +85,22 @@ impl fmt::Display for TurnError {
                 kept_for_the_reply,
             } => write!(
                 f,
-                "The story is {story} tokens long. The model holds {held}, and {kept_for_the_reply} of those are kept for the reply."
+                "The story is {story} long. The model holds {held}, and {kept_for_the_reply} of those are kept for the reply."
             ),
-            TurnError::TokenDidNotFit { position, error } => {
-                write!(f, "Token {position} of the story did not fit: {error}")
+            TurnError::TokenDidNotFit { place, error } => {
+                write!(f, "The story did not fit at {place}: {error}")
             }
             TurnError::ReadingStopped {
-                position,
+                place,
                 error,
                 llama_said,
             } => write!(
                 f,
-                "The model stopped reading at token {position}: {error}. llama.cpp said: {llama_said}"
+                "The model stopped reading at {place}: {error}. {llama_said}"
             ),
+            TurnError::WordsDidNotFit { place } => {
+                write!(f, "The model's words at {place} could not be read as text.")
+            }
             TurnError::SaidNothing => {
                 write!(
                     f,

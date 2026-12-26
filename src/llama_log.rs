@@ -1,5 +1,5 @@
 use std::{
-    fmt::{Debug, Write},
+    fmt::{self, Debug, Write},
     sync::Mutex,
 };
 
@@ -12,7 +12,22 @@ use tracing::{
     subscriber::{SetGlobalDefaultError, set_global_default},
 };
 
-static ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static ERRORS: Mutex<Vec<Line>> = Mutex::new(Vec::new());
+
+pub struct LlamaSaid(Vec<Line>);
+
+impl fmt::Display for LlamaSaid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() {
+            return f.write_str("llama.cpp gave no reason");
+        }
+        f.write_str("llama.cpp said:")?;
+        for line in &self.0 {
+            write!(f, " {}", line.0)?;
+        }
+        Ok(())
+    }
+}
 
 pub fn start() -> Result<(), SetGlobalDefaultError> {
     set_global_default(LlamaLog)?;
@@ -20,14 +35,10 @@ pub fn start() -> Result<(), SetGlobalDefaultError> {
     Ok(())
 }
 
-pub fn take_errors() -> String {
+pub fn take_errors() -> LlamaSaid {
     match ERRORS.lock() {
-        Ok(mut errors) => errors.drain(..).collect::<Vec<_>>().join(" "),
-        Err(poisoned) => poisoned
-            .into_inner()
-            .drain(..)
-            .collect::<Vec<_>>()
-            .join(" "),
+        Ok(mut errors) => LlamaSaid(errors.drain(..).collect()),
+        Err(poisoned) => LlamaSaid(poisoned.into_inner().drain(..).collect()),
     }
 }
 
@@ -46,8 +57,8 @@ impl Subscriber for LlamaLog {
         let mut line = Line(String::new());
         event.record(&mut line);
         match ERRORS.lock() {
-            Ok(mut errors) => errors.push(line.0),
-            Err(poisoned) => poisoned.into_inner().push(line.0),
+            Ok(mut errors) => errors.push(line),
+            Err(poisoned) => poisoned.into_inner().push(line),
         }
     }
 

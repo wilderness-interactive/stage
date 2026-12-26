@@ -5,19 +5,23 @@ use gpui_ce_elements::editable_text::{EditableTextState, StringStorage, TextChan
 
 use crate::{
     play_system,
-    stage::{Direction, Model, ModelCondition, Padlock, Stage},
-    story_file::{self, ShelvedStory, StoryFile},
+    stage::{
+        CharacterBox, Direction, DirectionBox, Model, ModelCondition, Padlock, Stage, VibeBox,
+        YouBox,
+    },
+    story_file::{self, ShelvedStory, StoryFile, StoryFileName},
+    turn::{Character, DirectionWords, Vibe, YourWords},
 };
 
 pub fn start_new_story(stage: &mut Stage, window: &mut Window, cx: &mut Context<Stage>) {
     let new = ShelvedStory {
         file_name: story_file::new_file_name(),
         story: StoryFile {
-            character: stage.character.read(cx).as_str().to_owned(),
-            vibe: stage.vibe.read(cx).as_str().to_owned(),
+            character: Character(stage.character.0.read(cx).as_str().to_owned()),
+            vibe: Vibe(stage.vibe.0.read(cx).as_str().to_owned()),
             story: Vec::new(),
-            you: String::new(),
-            direction: String::new(),
+            you: YourWords(String::new()),
+            direction: DirectionWords(String::new()),
             padlock: Padlock::Unlocked,
             luck: stage.luck,
         },
@@ -27,14 +31,14 @@ pub fn start_new_story(stage: &mut Stage, window: &mut Window, cx: &mut Context<
 
 pub fn open_story(
     stage: &mut Stage,
-    file_name: &str,
+    file_name: &StoryFileName,
     window: &mut Window,
     cx: &mut Context<Stage>,
 ) {
     if let Some(place) = stage
         .shelf
         .iter()
-        .position(|shelved| shelved.file_name == file_name)
+        .position(|shelved| &shelved.file_name == file_name)
     {
         let chosen = stage.shelf.remove(place);
         change_story(stage, chosen, window, cx);
@@ -59,17 +63,17 @@ fn change_story(
 
     play_system::save(stage, cx);
     let left = on_stage(stage, cx);
-    if !left.story.story.is_empty() || !left.story.you.is_empty() {
+    if !left.story.story.is_empty() || !left.story.you.0.is_empty() {
         stage.shelf.insert(0, left);
     }
 
     stage.file_name = next.file_name;
-    stage.character = writing(next.story.character, cx);
-    stage.vibe = writing(next.story.vibe, cx);
+    stage.character = CharacterBox(writing(next.story.character.0, cx));
+    stage.vibe = VibeBox(writing(next.story.vibe.0, cx));
     stage.story = next.story.story;
-    stage.you = writing(next.story.you, cx);
+    stage.you = YouBox(writing(next.story.you.0, cx));
     stage.direction = Direction {
-        words: writing(next.story.direction, cx),
+        words: DirectionBox(writing(next.story.direction.0, cx)),
         padlock: next.story.padlock,
     };
     stage.luck = next.story.luck;
@@ -77,7 +81,7 @@ fn change_story(
     stage.open_panel = None;
     play_system::save(stage, cx);
 
-    window.focus(&stage.you.focus_handle(cx), cx);
+    window.focus(&stage.you.0.focus_handle(cx), cx);
     stage.story_scroll.scroll_to_bottom();
     cx.notify();
 }
@@ -86,11 +90,11 @@ pub fn on_stage(stage: &Stage, cx: &Context<Stage>) -> ShelvedStory {
     ShelvedStory {
         file_name: stage.file_name.clone(),
         story: StoryFile {
-            character: stage.character.read(cx).as_str().to_owned(),
-            vibe: stage.vibe.read(cx).as_str().to_owned(),
+            character: Character(stage.character.0.read(cx).as_str().to_owned()),
+            vibe: Vibe(stage.vibe.0.read(cx).as_str().to_owned()),
             story: stage.story.clone(),
-            you: stage.you.read(cx).as_str().to_owned(),
-            direction: stage.direction.words.read(cx).as_str().to_owned(),
+            you: YourWords(stage.you.0.read(cx).as_str().to_owned()),
+            direction: DirectionWords(stage.direction.words.0.read(cx).as_str().to_owned()),
             padlock: stage.direction.padlock,
             luck: stage.luck,
         },

@@ -9,11 +9,23 @@ use gpui_ce_elements::editable_text::EditableTextState;
 use crate::{
     model_system::{News, Order},
     shelf_system,
-    stage::{Luck, Model, ModelCondition, Padlock, Panel, Stage, Trouble},
-    turn::{Message, Roll, Speaker, Turn},
+    stage::{Luck, Model, ModelCondition, Padlock, Panel, Stage},
+    trouble::Trouble,
+    trouble_log,
+    turn::{
+        Character, CharacterWords, DirectionWords, Message, Roll, SystemPrompt, Turn, Vibe,
+        YourWords,
+    },
 };
 
-const SYSTEM_PROMPT: &str = include_str!("story_prompt.txt");
+const DICE: [Roll; 6] = [
+    Roll::One,
+    Roll::Two,
+    Roll::Three,
+    Roll::Four,
+    Roll::Five,
+    Roll::Six,
+];
 
 pub fn take_turn(stage: &mut Stage, cx: &mut Context<Stage>) {
     let Some(model) = &mut stage.model else {
@@ -23,46 +35,44 @@ pub fn take_turn(stage: &mut Stage, cx: &mut Context<Stage>) {
         return;
     };
 
-    if let Some(words) = written(&stage.you, cx) {
-        stage.story.push(Message {
-            speaker: Speaker::You,
-            words,
+    if let Some(words) = written(&stage.you.0, cx) {
+        stage.story.push(Message::You {
+            words: YourWords(words),
             roll: match stage.luck {
                 Luck::Off => None,
                 Luck::On => Some(roll()),
             },
         });
-        stage.you.update(cx, |you, cx| you.emplace("", cx));
+        stage.you.0.update(cx, |you, cx| you.emplace("", cx));
     }
-    let Some(Message {
-        speaker: Speaker::You,
-        roll,
-        ..
-    }) = stage.story.last()
-    else {
+    let Some(Message::You { roll, .. }) = stage.story.last() else {
         return;
     };
 
-    let direction = written(&stage.direction.words, cx);
+    let direction = written(&stage.direction.words.0, cx).map(DirectionWords);
     let turn = Turn {
-        system_prompt: SYSTEM_PROMPT.trim().to_owned(),
-        character: stage.character.read(cx).as_str().trim().to_owned(),
+        system_prompt: SystemPrompt(include_str!("story_prompt.txt")),
+        character: Character(stage.character.0.read(cx).as_str().to_owned()),
         story: stage.story.clone(),
-        vibe: written(&stage.vibe, cx),
+        vibe: written(&stage.vibe.0, cx).map(Vibe),
         direction: direction.clone(),
         roll: *roll,
     };
 
     stage.trouble = None;
     stage.stop.store(false, Ordering::Relaxed);
-    if stage.orders.try_send(Order::TakeTurn(turn)).is_ok() {
-        if let Padlock::Unlocked = stage.direction.padlock {
-            stage
-                .direction
-                .words
-                .update(cx, |words, cx| words.emplace("", cx));
+    match stage.orders.try_send(Order::TakeTurn(turn)) {
+        Ok(()) => {
+            if let Padlock::Unlocked = stage.direction.padlock {
+                stage
+                    .direction
+                    .words
+                    .0
+                    .update(cx, |words, cx| words.emplace("", cx));
+            }
+            model.condition = ModelCondition::Replying { direction };
         }
-        model.condition = ModelCondition::Replying { direction };
+        Err(_) => model_thread_ended(stage),
     }
 
     stage.story_scroll.scroll_to_bottom();
@@ -93,14 +103,7 @@ pub fn turn_luck(stage: &mut Stage, cx: &mut Context<Stage>) {
 }
 
 fn roll() -> Roll {
-    match RandomState::new().build_hasher().finish() % 6 {
-        0 => Roll::One,
-        1 => Roll::Two,
-        2 => Roll::Three,
-        3 => Roll::Four,
-        4 => Roll::Five,
-        _ => Roll::Six,
-    }
+    DICE[(RandomState::new().build_hasher().finish() % 6) as usize]
 }
 
 pub fn open_or_close(
@@ -111,9 +114,9 @@ pub fn open_or_close(
 ) {
     stage.open_panel = (stage.open_panel != Some(panel)).then_some(panel);
     let writing = match stage.open_panel {
-        Some(Panel::Character) => &stage.character,
-        Some(Panel::Vibe) => &stage.vibe,
-        Some(Panel::Stories) | None => &stage.you,
+        Some(Panel::Character) => &stage.character.0,
+        Some(Panel::Vibe) => &stage.vibe.0,
+        Some(Panel::Stories) | None => &stage.you.0,
     };
     window.focus(&writing.focus_handle(cx), cx);
     cx.notify();
@@ -121,11 +124,11 @@ pub fn open_or_close(
 
 pub fn hear(stage: &mut Stage, news: News, cx: &mut Context<Stage>) {
     match news {
-        News::Loading { percent } => set_condition(stage, ModelCondition::Loading { percent }),
+        News::Loading(percent) => set_condition(stage, ModelCondition::Loading(percent)),
         News::ModelReady => set_condition(stage, ModelCondition::Ready),
         News::ModelFailed(error) => {
             set_condition(stage, ModelCondition::Failed);
-            stage.trouble = Some(Trouble::Model(error));
+            trouble_log::raise(stage, Trouble::Model(error));
         }
         News::Wrote(words) => {
             if let Some(Model {
@@ -145,7 +148,7 @@ pub fn hear(stage: &mut Stage, news: News, cx: &mut Context<Stage>) {
         News::TurnFailed(error) => {
             give_back_unused_direction(stage, cx);
             set_condition(stage, ModelCondition::Ready);
-            stage.trouble = Some(Trouble::Turn(error));
+            trouble_log::raise(stage, Trouble::Turn(error));
             save(stage, cx);
         }
     }
@@ -158,34 +161,31 @@ fn set_condition(stage: &mut Stage, condition: ModelCondition) {
     }
 }
 
-fn write_down(stage: &mut Stage, words: String) {
+fn write_down(stage: &mut Stage, words: CharacterWords) {
     let below = stage.story_scroll.max_offset().y + stage.story_scroll.offset().y;
     match stage.story.last_mut() {
-        Some(Message {
-            speaker: Speaker::Character,
-            words: reply,
-            ..
-        }) => reply.push_str(&words),
-        Some(Message {
-            speaker: Speaker::You,
-            ..
-        })
-        | None => stage.story.push(Message {
-            speaker: Speaker::Character,
-            words,
-            roll: None,
-        }),
+        Some(Message::Character { words: reply }) => reply.0.push_str(&words.0),
+        Some(Message::You { .. }) | None => stage.story.push(Message::Character { words }),
     }
     if below < px(40.0) {
         stage.story_scroll.scroll_to_bottom();
     }
 }
 
-pub fn save(stage: &Stage, cx: &Context<Stage>) {
-    stage
-        .story_files
-        .try_send(shelf_system::on_stage(stage, cx))
-        .ok();
+pub fn save(stage: &mut Stage, cx: &Context<Stage>) {
+    let story = shelf_system::on_stage(stage, cx);
+    if stage.story_files.try_send(story).is_err()
+        && !matches!(stage.trouble, Some(Trouble::SavingThreadEnded))
+    {
+        trouble_log::raise(stage, Trouble::SavingThreadEnded);
+    }
+}
+
+pub fn model_thread_ended(stage: &mut Stage) {
+    set_condition(stage, ModelCondition::Failed);
+    if !matches!(stage.trouble, Some(Trouble::Model(_))) {
+        trouble_log::raise(stage, Trouble::ModelThreadEnded);
+    }
 }
 
 pub fn give_back_unused_direction(stage: &Stage, cx: &mut Context<Stage>) {
@@ -195,16 +195,14 @@ pub fn give_back_unused_direction(stage: &Stage, cx: &mut Context<Stage>) {
         },
         ..
     }) = &stage.model
-        && let Some(Message {
-            speaker: Speaker::You,
-            ..
-        }) = stage.story.last()
-        && stage.direction.words.read(cx).as_str().is_empty()
+        && let Some(Message::You { .. }) = stage.story.last()
+        && stage.direction.words.0.read(cx).as_str().is_empty()
     {
         stage
             .direction
             .words
-            .update(cx, |words, cx| words.emplace(given, cx));
+            .0
+            .update(cx, |words, cx| words.emplace(&given.0, cx));
     }
 }
 

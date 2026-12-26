@@ -1,9 +1,9 @@
 use std::{
     env,
     fs::{self, File},
+    hash::{BuildHasher, Hasher, RandomState},
     io::{self, Write},
     path::{Path, PathBuf},
-    time::SystemTime,
 };
 
 use async_channel::{Receiver, Sender};
@@ -11,35 +11,28 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     stage::{Luck, Padlock},
-    turn::Message,
+    trouble::StoryNotOpened,
+    turn::{Character, DirectionWords, Message, Vibe, YourWords},
 };
 
+#[derive(Clone, PartialEq)]
+pub struct StoryFileName(pub String);
+
 pub struct ShelvedStory {
-    pub file_name: String,
+    pub file_name: StoryFileName,
     pub story: StoryFile,
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct StoryFile {
-    pub character: String,
-    pub vibe: String,
+    pub character: Character,
+    pub vibe: Vibe,
     pub story: Vec<Message>,
-    pub you: String,
-    pub direction: String,
+    pub you: YourWords,
+    pub direction: DirectionWords,
     pub padlock: Padlock,
     #[serde(default)]
     pub luck: Luck,
-}
-
-pub enum StoryNotOpened {
-    NotRead {
-        path: PathBuf,
-        error: io::Error,
-    },
-    SetAside {
-        error: serde_json::Error,
-        kept: PathBuf,
-    },
 }
 
 pub fn run(stories: Receiver<ShelvedStory>, troubles: Sender<io::Error>) {
@@ -61,9 +54,11 @@ pub fn run(stories: Receiver<ShelvedStory>, troubles: Sender<io::Error>) {
     }
 }
 
-pub fn new_file_name() -> String {
-    let now = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
-    format!("{}.json", now.as_millis())
+pub fn new_file_name() -> StoryFileName {
+    StoryFileName(format!(
+        "{:016x}.json",
+        RandomState::new().build_hasher().finish()
+    ))
 }
 
 pub fn open_all() -> Result<(Vec<ShelvedStory>, Vec<StoryNotOpened>), io::Error> {
@@ -84,7 +79,7 @@ pub fn open_all() -> Result<(Vec<ShelvedStory>, Vec<StoryNotOpened>), io::Error>
     for (_, file) in files {
         match open(&file.path()) {
             Ok(story) => shelf.push(ShelvedStory {
-                file_name: file.file_name().to_string_lossy().into_owned(),
+                file_name: StoryFileName(file.file_name().to_string_lossy().into_owned()),
                 story,
             }),
             Err(error) => not_opened.push(error),
@@ -120,11 +115,11 @@ fn save(shelved: &ShelvedStory) -> Result<(), io::Error> {
     let stories = folder()?.join("stories");
     fs::create_dir_all(&stories)?;
 
-    let new = stories.join(format!("{}.new", shelved.file_name));
+    let new = stories.join(format!("{}.new", shelved.file_name.0));
     let mut file = File::create(&new)?;
     file.write_all(&serde_json::to_vec_pretty(&shelved.story)?)?;
     file.sync_all()?;
     drop(file);
 
-    fs::rename(new, stories.join(&shelved.file_name))
+    fs::rename(new, stories.join(&shelved.file_name.0))
 }
