@@ -19,7 +19,10 @@ struct Remembered {
 
 pub fn choose_model(stage: &mut Stage, cx: &mut Context<Stage>) {
     if let Some(Model {
-        condition: ModelCondition::Loading { .. } | ModelCondition::Replying { .. },
+        condition:
+            ModelCondition::Loading { .. }
+            | ModelCondition::Replying { .. }
+            | ModelCondition::LeavingStory,
         ..
     }) = stage.model
     {

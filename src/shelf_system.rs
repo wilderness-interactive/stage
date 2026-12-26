@@ -1,0 +1,113 @@
+use std::sync::atomic::Ordering;
+
+use gpui::{Context, Entity, Focusable, Window, prelude::*};
+use gpui_ce_elements::editable_text::{EditableTextState, StringStorage, TextChanged};
+
+use crate::{
+    play_system,
+    stage::{Direction, Model, ModelCondition, Padlock, Stage},
+    story_file::{self, ShelvedStory, StoryFile},
+};
+
+pub fn start_new_story(stage: &mut Stage, window: &mut Window, cx: &mut Context<Stage>) {
+    let new = ShelvedStory {
+        file_name: story_file::new_file_name(),
+        story: StoryFile {
+            character: stage.character.read(cx).as_str().to_owned(),
+            vibe: stage.vibe.read(cx).as_str().to_owned(),
+            story: Vec::new(),
+            you: String::new(),
+            direction: String::new(),
+            padlock: Padlock::Unlocked,
+            luck: stage.luck,
+        },
+    };
+    change_story(stage, new, window, cx);
+}
+
+pub fn open_story(
+    stage: &mut Stage,
+    file_name: &str,
+    window: &mut Window,
+    cx: &mut Context<Stage>,
+) {
+    if let Some(place) = stage
+        .shelf
+        .iter()
+        .position(|shelved| shelved.file_name == file_name)
+    {
+        let chosen = stage.shelf.remove(place);
+        change_story(stage, chosen, window, cx);
+    }
+}
+
+fn change_story(
+    stage: &mut Stage,
+    next: ShelvedStory,
+    window: &mut Window,
+    cx: &mut Context<Stage>,
+) {
+    play_system::give_back_unused_direction(stage, cx);
+    if let Some(Model {
+        condition: condition @ ModelCondition::Replying { .. },
+        ..
+    }) = &mut stage.model
+    {
+        stage.stop.store(true, Ordering::Relaxed);
+        *condition = ModelCondition::LeavingStory;
+    }
+
+    play_system::save(stage, cx);
+    let left = on_stage(stage, cx);
+    if !left.story.story.is_empty() || !left.story.you.is_empty() {
+        stage.shelf.insert(0, left);
+    }
+
+    stage.file_name = next.file_name;
+    stage.character = writing(next.story.character, cx);
+    stage.vibe = writing(next.story.vibe, cx);
+    stage.story = next.story.story;
+    stage.you = writing(next.story.you, cx);
+    stage.direction = Direction {
+        words: writing(next.story.direction, cx),
+        padlock: next.story.padlock,
+    };
+    stage.luck = next.story.luck;
+    stage.trouble = None;
+    stage.open_panel = None;
+    play_system::save(stage, cx);
+
+    window.focus(&stage.you.focus_handle(cx), cx);
+    stage.story_scroll.scroll_to_bottom();
+    cx.notify();
+}
+
+pub fn on_stage(stage: &Stage, cx: &Context<Stage>) -> ShelvedStory {
+    ShelvedStory {
+        file_name: stage.file_name.clone(),
+        story: StoryFile {
+            character: stage.character.read(cx).as_str().to_owned(),
+            vibe: stage.vibe.read(cx).as_str().to_owned(),
+            story: stage.story.clone(),
+            you: stage.you.read(cx).as_str().to_owned(),
+            direction: stage.direction.words.read(cx).as_str().to_owned(),
+            padlock: stage.direction.padlock,
+            luck: stage.luck,
+        },
+    }
+}
+
+pub fn writing(words: String, cx: &mut Context<Stage>) -> Entity<EditableTextState> {
+    let writing = cx.new(|cx| {
+        let end = words.len();
+        let mut writing = EditableTextState::new(StringStorage::from(words), cx);
+        writing.move_to(end, cx);
+        writing
+    });
+    cx.subscribe(&writing, |stage: &mut Stage, _, _: &TextChanged, cx| {
+        play_system::save(stage, cx);
+        cx.notify();
+    })
+    .detach();
+    writing
+}

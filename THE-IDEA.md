@@ -20,6 +20,10 @@ An angry goblin leader. In other apps, Jake says one thing to him and he jumps s
 
 **The layout.** Similar to Moescape's.
 
+**The dice.** In a World War I story, everything Jake tried was 100% successful, which spoiled it. With the dice switched on, Stage rolls one each time he says something, and the character has to play it: what he tries can go badly wrong, fail, half work, cost him, work, or go better than it should. The roll is made by Stage and never by the model, and it shows on his message. Switched off, nothing is rolled.
+
+**The shelf.** The Story button opens it. Every story has its own file, and Stage opens on the one played last. A new story starts with the character and the vibe that were there.
+
 ## How it reaches the model
 
 Each turn is put together in this order:
@@ -28,9 +32,10 @@ Each turn is put together in this order:
 2. The story so far, ending with what Jake just said.
 3. The vibe, as its own system message.
 4. The direction, if there is one, as its own system message.
-5. The start of the character's reply, left open for the model to carry on.
+5. How the dice fell, if they are switched on, as its own system message.
+6. The start of the character's reply, left open for the model to carry on.
 
-The vibe and the direction are put in fresh every turn and never saved into the story. When the vibe changes, the old one is gone completely.
+The vibe, the direction and the dice are put in fresh every turn and never saved into the story. When the vibe changes, the old one is gone completely.
 
 ## What it is made with
 

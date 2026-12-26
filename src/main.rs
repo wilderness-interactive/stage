@@ -6,6 +6,7 @@ mod model_picker;
 mod model_system;
 mod muse_prompt;
 mod play_system;
+mod shelf_system;
 mod stage;
 mod story_file;
 mod turn;
@@ -20,14 +21,11 @@ use gpui::{
     App, Bounds, Focusable, KeyBinding, QuitMode, ScrollHandle, TitlebarOptions, WindowBounds,
     WindowOptions, prelude::*, px, size,
 };
-use gpui_ce_elements::editable_text::{
-    EditableTextState, StringStorage, TextChanged,
-    actions::{DEFAULT_INPUT_CONTEXT, default_bindings},
-};
+use gpui_ce_elements::editable_text::actions::{DEFAULT_INPUT_CONTEXT, default_bindings};
 
 use crate::{
-    stage::{Direction, Padlock, Stage, Trouble},
-    story_file::StoryFile,
+    stage::{Direction, Luck, Padlock, Stage, Trouble},
+    story_file::{ShelvedStory, StoryFile},
     window::{Say, StageWindow},
 };
 
@@ -76,43 +74,41 @@ fn main() {
                 })
                 .detach();
 
-                let (saved, trouble) = match story_file::open() {
-                    Ok(saved) => (saved, None),
-                    Err(error) => (None, Some(Trouble::StoryNotOpened(error))),
+                let (mut shelf, trouble) = match story_file::open_all() {
+                    Ok((shelf, not_opened)) if not_opened.is_empty() => (shelf, None),
+                    Ok((shelf, not_opened)) => (shelf, Some(Trouble::StoriesNotOpened(not_opened))),
+                    Err(error) => (Vec::new(), Some(Trouble::ShelfNotOpened(error))),
                 };
-                let saved = saved.unwrap_or(StoryFile {
-                    character: String::new(),
-                    vibe: String::new(),
-                    story: Vec::new(),
-                    you: String::new(),
-                    direction: String::new(),
-                    padlock: Padlock::Unlocked,
-                });
-                let mut writing = |words: String| {
-                    let writing = cx.new(|cx| {
-                        let end = words.len();
-                        let mut writing = EditableTextState::new(StringStorage::from(words), cx);
-                        writing.move_to(end, cx);
-                        writing
-                    });
-                    cx.subscribe(&writing, |stage: &mut Stage, _, _: &TextChanged, cx| {
-                        play_system::save(stage, cx);
-                        cx.notify();
-                    })
-                    .detach();
-                    writing
+                let ShelvedStory { file_name, story } = if shelf.is_empty() {
+                    ShelvedStory {
+                        file_name: story_file::new_file_name(),
+                        story: StoryFile {
+                            character: String::new(),
+                            vibe: String::new(),
+                            story: Vec::new(),
+                            you: String::new(),
+                            direction: String::new(),
+                            padlock: Padlock::Unlocked,
+                            luck: Luck::Off,
+                        },
+                    }
+                } else {
+                    shelf.remove(0)
                 };
 
                 let mut stage = Stage {
                     model: None,
-                    character: writing(saved.character),
-                    vibe: writing(saved.vibe),
-                    story: saved.story,
-                    you: writing(saved.you),
+                    shelf,
+                    file_name,
+                    character: shelf_system::writing(story.character, cx),
+                    vibe: shelf_system::writing(story.vibe, cx),
+                    story: story.story,
+                    you: shelf_system::writing(story.you, cx),
                     direction: Direction {
-                        words: writing(saved.direction),
-                        padlock: saved.padlock,
+                        words: shelf_system::writing(story.direction, cx),
+                        padlock: story.padlock,
                     },
+                    luck: story.luck,
                     trouble,
                     open_panel: None,
                     story_scroll: ScrollHandle::new(),
