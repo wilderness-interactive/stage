@@ -45,6 +45,18 @@ pub fn open_shelf() -> Result<PictureShelf, io::Error> {
     Ok(PictureShelf { folder, pictures })
 }
 
+pub fn put_on_shelf(
+    shelf: &mut PictureShelf,
+    picture: PictureFileName,
+    bytes: &[u8],
+) -> Result<PictureFileName, io::Error> {
+    fs::write(shelf.path(&picture), bytes)?;
+    if !shelf.pictures.contains(&picture) {
+        shelf.pictures.push(picture.clone());
+    }
+    Ok(picture)
+}
+
 pub fn hang(stage: &mut Stage, picture: Option<PictureFileName>, cx: &mut Context<Stage>) {
     stage.picture = picture;
     play_system::save(stage, cx);

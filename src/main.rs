@@ -3,6 +3,7 @@
 mod card;
 mod card_system;
 mod file_picker;
+mod first_story;
 mod llama_log;
 mod model_error;
 mod model_picker;
@@ -32,11 +33,10 @@ use gpui::{
 use gpui_ce_elements::editable_text::actions::{DEFAULT_INPUT_CONTEXT, default_bindings};
 
 use crate::{
-    picture_system::PictureShelf,
-    stage::{CharacterBox, Direction, DirectionBox, Luck, Padlock, Stage, VibeBox, YouBox},
-    story_file::{ShelvedStory, StoryFile},
+    picture_system::{PictureFileName, PictureShelf},
+    stage::{CharacterBox, Direction, DirectionBox, Stage, VibeBox, YouBox},
+    story_file::ShelvedStory,
     trouble::{Trouble, WindowSaid},
-    turn::{Character, DirectionWords, Vibe, YourWords},
     window::{Say, StageWindow},
 };
 
@@ -110,7 +110,7 @@ fn main() {
                         Vec::new()
                     }
                 };
-                let picture_shelf = match picture_system::open_shelf() {
+                let mut picture_shelf = match picture_system::open_shelf() {
                     Ok(picture_shelf) => picture_shelf,
                     Err(error) => {
                         troubles.push(Trouble::PicturesNotOpened(error));
@@ -121,19 +121,19 @@ fn main() {
                     }
                 };
                 let ShelvedStory { file_name, story } = if shelf.is_empty() {
-                    ShelvedStory {
-                        file_name: story_file::new_file_name(),
-                        story: StoryFile {
-                            character: Character(String::new()),
-                            vibe: Vibe(String::new()),
-                            story: Vec::new(),
-                            you: YourWords(String::new()),
-                            direction: DirectionWords(String::new()),
-                            padlock: Padlock::Unlocked,
-                            luck: Luck::Off,
-                            cards: Vec::new(),
-                            picture: None,
-                        },
+                    let picture = PictureFileName("lighthouse.jpg".to_owned());
+                    let path = picture_shelf.path(&picture);
+                    let hung = picture_system::put_on_shelf(
+                        &mut picture_shelf,
+                        picture,
+                        first_story::PICTURE,
+                    );
+                    match hung {
+                        Ok(picture) => first_story::write_first_story(Some(picture)),
+                        Err(error) => {
+                            troubles.push(Trouble::PictureNotAdded { path, error });
+                            first_story::write_first_story(None)
+                        }
                     }
                 } else {
                     shelf.remove(0)

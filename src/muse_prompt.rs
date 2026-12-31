@@ -126,7 +126,7 @@ pub fn write_after_the_story(vocab: &LlamaVocab, turn: &Turn) -> Vec<LlamaToken>
 pub fn write_memory_after_the_story(vocab: &LlamaVocab, memory: &Memory) -> Vec<LlamaToken> {
     let mut request = r##"The story stops here for a moment. Write down who and what is in this world, so that it can be remembered in another story.
 
-Write a card for every person or place the story has changed, and a new card for every new one that matters. Do not write one for the user's person. Leave out any card that has not changed.
+Go through everybody who was in the story, one at a time. Write a card for each of them who now knows, thinks or remembers something new, and a new card for every new person or place that matters. If somebody keeps a count, write down what it stands at. Do not write a card for the user's person. Leave out any card that has not changed.
 
 Write each card like this:
 
