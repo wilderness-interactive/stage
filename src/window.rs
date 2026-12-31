@@ -1,14 +1,13 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, Context, ElementId, Entity, FontStyle, FontWeight, HighlightStyle, ObjectFit, Rgba,
-    SharedString, Stateful, StyledText, Window, actions, div, img, linear_color_stop,
+    AnyElement, Context, ElementId, Entity, FontStyle, FontWeight, HighlightStyle, ObjectFit,
+    Pixels, Rgba, SharedString, Stateful, StyledText, Window, actions, div, img, linear_color_stop,
     linear_gradient, prelude::*, px, rgb_to_hsla, rgba,
 };
 use gpui_ce_elements::editable_text::{EditableTextState, text_area, text_input};
 
 use crate::{
-    card::CardWords,
     card_system, model_picker, picture_system, play_system, shelf_system,
     stage::{CardOnStage, Luck, Model, ModelCondition, Padlock, Panel, Stage},
     trouble::Trouble,
@@ -38,18 +37,40 @@ const SHADOW: Color = Color(0x000000b3);
 const DUSK: Color = Color(0x000000cc);
 const CLEAR: Color = Color(0x00000000);
 
-const ICONS: &str = "Segoe MDL2 Assets";
-const SEND: &str = "\u{E724}";
-const STOP: &str = "\u{E71A}";
-const LOCKED: &str = "\u{E72E}";
-const UNLOCKED: &str = "\u{E785}";
+const COLUMN: Pixels = px(768.0);
 
-const DICE: &str = "Segoe UI Symbol";
+struct FontName(&'static str);
+
+const ICONS: FontName = FontName("Segoe MDL2 Assets");
+const DICE: FontName = FontName("Segoe UI Symbol");
+
+struct Icon(&'static str); // one letter of the font it is drawn in
+
+const SEND: Icon = Icon("\u{E724}");
+const STOP: Icon = Icon("\u{E71A}");
+const LOCKED: Icon = Icon("\u{E72E}");
+const UNLOCKED: Icon = Icon("\u{E785}");
 
 actions!(stage, [Say]);
 
 pub struct StageWindow {
     pub stage: Entity<Stage>,
+}
+
+pub struct AlreadyOpenWindow;
+
+impl Render for AlreadyOpenWindow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(BACKGROUND.paint())
+            .text_color(CHARACTER_WORDS.paint())
+            .text_size(px(14.0))
+            .child("Stage is already open, in its other window.")
+    }
 }
 
 impl Render for StageWindow {
@@ -67,17 +88,17 @@ impl Render for StageWindow {
             .items_center()
             .child(
                 div()
-                    .w(px(768.0))
+                    .w(COLUMN)
                     .pt(px(96.0))
                     .pb(px(16.0))
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
-                    .children(stage.story.iter().map(bubble)),
+                    .children(stage.story.messages.iter().map(bubble)),
             );
 
         let boxes = div()
-            .w(px(768.0))
+            .w(COLUMN)
             .flex()
             .items_end()
             .gap(px(8.0))
@@ -85,12 +106,18 @@ impl Render for StageWindow {
             .child(self.direction_box(stage, cx));
 
         let chips = div()
-            .w(px(768.0))
+            .w(COLUMN)
             .flex()
             .gap(px(8.0))
             .child(self.model_chip(stage, cx))
-            .child(self.panel_chip(stage, Panel::Character, "Character", &stage.character.0, cx))
-            .child(self.panel_chip(stage, Panel::Vibe, "Vibe", &stage.vibe.0, cx))
+            .child(self.panel_chip(
+                stage,
+                Panel::Character,
+                "Character",
+                &stage.story.character.0,
+                cx,
+            ))
+            .child(self.panel_chip(stage, Panel::Vibe, "Vibe", &stage.story.vibe.0, cx))
             .child(self.shelf_chip(stage, Panel::World, "World", cx))
             .child(self.shelf_chip(stage, Panel::Pictures, "Picture", cx))
             .child(self.shelf_chip(stage, Panel::Stories, "Story", cx));
@@ -109,21 +136,7 @@ impl Render for StageWindow {
             .text_color(CHARACTER_WORDS.paint())
             .text_size(px(14.0))
             .line_height(px(21.0))
-            .children(stage.picture.as_ref().map(|picture| {
-                img(stage.picture_shelf.path(picture))
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-                    .with_fallback(|| {
-                        div()
-                            .p(px(16.0))
-                            .text_color(TERRACOTTA.paint())
-                            .child("This story's picture could not be opened.")
-                            .into_any_element()
-                    })
-            }))
+            .children(hung_picture(stage))
             .child(
                 div()
                     .absolute()
@@ -176,7 +189,7 @@ impl StageWindow {
                 ..
             }) => {
                 icon_button("stop", STOP, TERRACOTTA).on_click(cx.listener(|window, _, _, cx| {
-                    window.stage.update(cx, |stage, _| play_system::stop(stage));
+                    window.stage.update(cx, |stage, _| stage.stop.raise());
                 }))
             }
             Some(Model {
@@ -195,27 +208,29 @@ impl StageWindow {
             | None => icon_button("send", SEND, QUIET),
         };
 
-        let luck = match stage.luck {
+        let luck = match stage.story.luck {
             Luck::Off => QUIET,
             Luck::On => TERRACOTTA,
         };
 
         writing_box(px(456.0))
             .child(
-                text_input(writing_id("you", stage))
-                    .state(stage.you.0.downgrade())
-                    .placeholder("You")
-                    .placeholder_color(QUIET.paint())
-                    .caret_blink_interval_500ms()
-                    .flex_1()
-                    .min_h(px(21.0))
-                    .max_h(px(168.0))
-                    .whitespace_normal()
-                    .overflow_y_scroll(),
+                div().flex_1().min_w_0().child(
+                    text_input(writing_id("you", stage))
+                        .state(stage.story.you.0.downgrade())
+                        .placeholder("You")
+                        .placeholder_color(QUIET.paint())
+                        .caret_blink_interval_500ms()
+                        .w_full()
+                        .min_h(px(21.0))
+                        .max_h(px(168.0))
+                        .whitespace_normal()
+                        .overflow_y_scroll(),
+                ),
             )
             .child(
                 icon_button("luck", die(Roll::Five), luck)
-                    .font_family(DICE)
+                    .font_family(DICE.0)
                     .text_size(px(20.0))
                     .on_click(cx.listener(|window, _, _, cx| {
                         window.stage.update(cx, play_system::turn_luck);
@@ -225,23 +240,25 @@ impl StageWindow {
     }
 
     fn direction_box(&self, stage: &Stage, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let (icon, color) = match stage.direction.padlock {
+        let (icon, color) = match stage.story.direction.padlock {
             Padlock::Unlocked => (UNLOCKED, QUIET),
             Padlock::Locked => (LOCKED, TERRACOTTA),
         };
 
         writing_box(px(304.0))
             .child(
-                text_input(writing_id("direction", stage))
-                    .state(stage.direction.words.0.downgrade())
-                    .placeholder("Direction")
-                    .placeholder_color(QUIET.paint())
-                    .caret_blink_interval_500ms()
-                    .flex_1()
-                    .min_h(px(21.0))
-                    .max_h(px(168.0))
-                    .whitespace_normal()
-                    .overflow_y_scroll(),
+                div().flex_1().min_w_0().child(
+                    text_input(writing_id("direction", stage))
+                        .state(stage.story.direction.words.0.downgrade())
+                        .placeholder("Direction")
+                        .placeholder_color(QUIET.paint())
+                        .caret_blink_interval_500ms()
+                        .w_full()
+                        .min_h(px(21.0))
+                        .max_h(px(168.0))
+                        .whitespace_normal()
+                        .overflow_y_scroll(),
+                ),
             )
             .child(
                 icon_button("padlock", icon, color).on_click(cx.listener(|window, _, _, cx| {
@@ -253,7 +270,8 @@ impl StageWindow {
     fn model_chip(&self, stage: &Stage, cx: &Context<Self>) -> impl IntoElement + use<> {
         let (name, condition) = match &stage.model {
             Some(model) => {
-                let file = model.path.file_stem().unwrap_or(model.path.as_os_str());
+                let path = &model.path.0;
+                let file = path.file_stem().unwrap_or(path.as_os_str());
                 let condition = match model.condition {
                     ModelCondition::Loading(percent) => Some(format!("loading {}%", percent.0)),
                     ModelCondition::Failed => Some("not loaded".to_owned()),
@@ -277,7 +295,9 @@ impl StageWindow {
                     .child(condition)
             }))
             .on_click(cx.listener(|window, _, _, cx| {
-                window.stage.update(cx, model_picker::choose_model);
+                window
+                    .stage
+                    .update(cx, |_, cx| model_picker::choose_model(cx));
             }))
     }
 
@@ -334,18 +354,18 @@ impl StageWindow {
         match panel {
             Panel::Character => writing_panel(
                 writing_id("character", stage),
-                &stage.character.0,
+                &stage.story.character.0,
                 "Who the character is",
             )
             .into_any_element(),
             Panel::Vibe => writing_panel(
                 writing_id("vibe", stage),
-                &stage.vibe.0,
+                &stage.story.vibe.0,
                 "How the character is, every turn, until you change it",
             )
             .into_any_element(),
             Panel::World => self.world(stage, cx).into_any_element(),
-            Panel::Card(id) => match stage.cards.iter().find(|card| card.id == id) {
+            Panel::Card(id) => match stage.story.cards.iter().find(|card| card.id == id) {
                 Some(card) => self.card(card, cx).into_any_element(),
                 None => self.world(stage, cx).into_any_element(),
             },
@@ -366,7 +386,7 @@ impl StageWindow {
             Some(Model {
                 condition: ModelCondition::Ready,
                 ..
-            }) if !stage.story.is_empty() => Some(
+            }) if !stage.story.messages.is_empty() => Some(
                 shelf_row("remember")
                     .child(
                         div()
@@ -384,16 +404,25 @@ impl StageWindow {
                 condition: ModelCondition::Remembering,
                 ..
             }) => Some(shelf_row("remember").child(quiet_line("Remembering this story"))),
-            Some(_) | None => None,
+            Some(Model {
+                condition:
+                    ModelCondition::Loading(_)
+                    | ModelCondition::Ready
+                    | ModelCondition::Replying { .. }
+                    | ModelCondition::LeavingStory
+                    | ModelCondition::Failed,
+                ..
+            })
+            | None => None,
         };
-        let cards = stage.cards.iter().map(|card| {
+        let cards = stage.story.cards.iter().map(|card| {
             let id = card.id;
             let names = card.names.0.read(cx).as_str().trim().to_owned();
-            let words = CardWords(card.words.0.read(cx).as_str().to_owned());
+            let introduction = card.introduction.0.read(cx).as_str().trim().to_owned();
 
             shelf_row(("card", id.0))
                 .child(div().truncate().child(names))
-                .child(quiet_line(card_system::first_sentence(&words).to_owned()))
+                .child(quiet_line(introduction))
                 .on_click(cx.listener(move |stage_window, _, window, cx| {
                     stage_window.stage.update(cx, |stage, cx| {
                         play_system::open_or_close(stage, Panel::Card(id), window, cx);
@@ -420,49 +449,50 @@ impl StageWindow {
                     play_system::open_or_close(stage, Panel::World, window, cx);
                 });
             }));
-        let before = card.before.as_ref().map(|before| {
+        let earlier = card.earlier.last().map(|earlier| {
+            let said = format!("{} {}", earlier.introduction.0, earlier.words.0);
             shelf_row("put back")
                 .child(
                     div()
                         .text_color(TERRACOTTA.paint())
                         .child("Put back what it said before"),
                 )
-                .child(quiet_line(before.0.replace('\n', " ")))
+                .child(quiet_line(said.replace('\n', " ")))
                 .on_click(cx.listener(move |stage_window, _, _, cx| {
-                    stage_window
-                        .stage
-                        .update(cx, |stage, cx| card_system::put_back(stage, id, cx));
+                    stage_window.stage.update(cx, |stage, cx| {
+                        card_system::put_back_earlier(stage, id, cx);
+                    });
                 }))
         });
 
         panel_list("card")
+            .on_action(cx.listener(|_, _: &Say, _, _| {})) // Enter in a card's line does not send
             .child(back)
-            .child(
-                div().px(px(12.0)).py(px(8.0)).child(
-                    text_input(("names", id.0))
-                        .state(card.names.0.downgrade())
-                        .placeholder("Their name, and anything else they are called, with commas between")
-                        .placeholder_color(QUIET.paint())
-                        .caret_blink_interval_500ms()
-                        .w_full()
-                        .min_h(px(21.0)),
-                ),
-            )
+            .child(card_line(
+                ("names", id.0),
+                &card.names.0,
+                "Their name, and anything else they are called, with commas between",
+            ))
+            .child(card_line(
+                ("introduction", id.0),
+                &card.introduction.0,
+                "Who they are, in a sentence. Muse always sees this one.",
+            ))
             .child(
                 div().px(px(12.0)).py(px(8.0)).child(
                     text_area(("words", id.0))
                         .state(card.words.0.downgrade())
-                        .placeholder("Say who they are in the first sentence. Muse always sees that one. The rest is for when they turn up.")
+                        .placeholder("Everything else. Muse sees this when they turn up.")
                         .placeholder_color(QUIET.paint())
                         .caret_blink_interval_500ms()
                         .w_full()
-                        .min_h(px(105.0))
+                        .min_h(px(84.0))
                         .max_h(px(210.0))
                         .whitespace_normal()
                         .overflow_y_scroll(),
                 ),
             )
-            .children(before)
+            .children(earlier)
     }
 
     fn pictures(&self, stage: &Stage, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -474,7 +504,7 @@ impl StageWindow {
                     .update(cx, |_, cx| picture_system::add_picture(cx));
             }));
         let none = picture_tile("no picture")
-            .when(stage.picture.is_none(), |tile| {
+            .when(stage.story.picture.is_none(), |tile| {
                 tile.border_color(TERRACOTTA.paint())
             })
             .child("No picture")
@@ -483,14 +513,17 @@ impl StageWindow {
                     .stage
                     .update(cx, |stage, cx| picture_system::hang(stage, None, cx));
             }));
-        let pictures = stage.picture_shelf.pictures.iter().map(|picture| {
+        let shelf = stage.picture_shelf.iter();
+        let pictures =
+            shelf.flat_map(|shelf| shelf.pictures.iter().map(move |picture| (shelf, picture)));
+        let pictures = pictures.map(|(shelf, picture)| {
             let chosen = picture.clone();
             picture_tile(picture.0.clone())
-                .when(stage.picture.as_ref() == Some(picture), |tile| {
+                .when(stage.story.picture.as_ref() == Some(picture), |tile| {
                     tile.border_color(TERRACOTTA.paint())
                 })
                 .child(
-                    img(stage.picture_shelf.path(picture))
+                    img(shelf.path(picture))
                         .size_full()
                         .rounded(px(7.0))
                         .object_fit(ObjectFit::Cover),
@@ -504,7 +537,7 @@ impl StageWindow {
 
         div()
             .id("pictures")
-            .w(px(768.0))
+            .w(COLUMN)
             .max_h(px(336.0))
             .p(px(16.0))
             .rounded(px(12.0))
@@ -529,7 +562,7 @@ impl StageWindow {
 
         let stories = stage.shelf.iter().map(|shelved| {
             let character = shelved.story.character.0.trim().replace('\n', " ");
-            let last_words = match shelved.story.story.last() {
+            let last_words = match shelved.story.messages.last() {
                 Some(Message::You { words, .. }) => words.0.replace('*', "").replace('\n', " "),
                 Some(Message::Character { words }) => words.0.replace('*', "").replace('\n', " "),
                 None => shelved.story.you.0.replace('\n', " "),
@@ -553,7 +586,7 @@ impl StageWindow {
 fn panel_list(id: &'static str) -> Stateful<gpui::Div> {
     div()
         .id(id)
-        .w(px(768.0))
+        .w(COLUMN)
         .max_h(px(378.0))
         .p(px(8.0))
         .rounded(px(12.0))
@@ -569,6 +602,28 @@ fn quiet_line(words: impl Into<SharedString>) -> gpui::Div {
         .text_size(px(12.0))
         .text_color(QUIET.paint())
         .child(words.into())
+}
+
+fn hung_picture(stage: &Stage) -> Option<impl IntoElement + use<>> {
+    let picture = stage.story.picture.as_ref()?;
+    let shelf = stage.picture_shelf.as_ref()?;
+    let not_opened: SharedString =
+        format!("{} did not open.", shelf.path(picture).display()).into();
+    Some(
+        img(shelf.path(picture))
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .object_fit(ObjectFit::Cover)
+            .with_fallback(move || {
+                div()
+                    .p(px(16.0))
+                    .text_color(TERRACOTTA.paint())
+                    .child(not_opened.clone())
+                    .into_any_element()
+            }),
+    )
 }
 
 fn picture_tile(id: impl Into<ElementId>) -> Stateful<gpui::Div> {
@@ -597,13 +652,32 @@ fn shelf_row(id: impl Into<ElementId>) -> Stateful<gpui::Div> {
         .hover(|row| row.bg(POINTED_AT.paint()))
 }
 
+fn card_line(
+    id: (&'static str, u64),
+    words: &Entity<EditableTextState>,
+    placeholder: &'static str,
+) -> impl IntoElement + use<> {
+    div().px(px(12.0)).py(px(8.0)).child(
+        text_input(id)
+            .state(words.downgrade())
+            .placeholder(placeholder)
+            .placeholder_color(QUIET.paint())
+            .caret_blink_interval_500ms()
+            .w_full()
+            .min_h(px(21.0))
+            .max_h(px(63.0))
+            .whitespace_normal()
+            .overflow_y_scroll(),
+    )
+}
+
 fn writing_panel(
     id: SharedString,
     words: &Entity<EditableTextState>,
     placeholder: &'static str,
 ) -> impl IntoElement + use<> {
     div()
-        .w(px(768.0))
+        .w(COLUMN)
         .p(px(16.0))
         .rounded(px(12.0))
         .bg(CHARACTER_BUBBLE.paint())
@@ -622,7 +696,7 @@ fn writing_panel(
 }
 
 fn writing_id(name: &str, stage: &Stage) -> SharedString {
-    format!("{name} {}", stage.file_name.0).into()
+    format!("{name} {}", stage.story.file_name.0).into()
 }
 
 fn bubble(message: &Message) -> impl IntoElement + use<> {
@@ -638,10 +712,10 @@ fn bubble(message: &Message) -> impl IntoElement + use<> {
                 div()
                     .self_end()
                     .h(px(21.0))
-                    .font_family(DICE)
+                    .font_family(DICE.0)
                     .text_size(px(20.0))
                     .text_color(YOUR_ACTIONS.paint())
-                    .child(die(roll))
+                    .child(die(roll).0)
             })),
         Message::Character { words } => {
             let has_speech = words.0.contains(['"', '\u{201C}']);
@@ -677,14 +751,14 @@ fn paragraphs(words: &str) -> impl Iterator<Item = &str> {
         .filter(|paragraph| !paragraph.trim().is_empty())
 }
 
-fn die(roll: Roll) -> &'static str {
+fn die(roll: Roll) -> Icon {
     match roll {
-        Roll::One => "\u{2680}",
-        Roll::Two => "\u{2681}",
-        Roll::Three => "\u{2682}",
-        Roll::Four => "\u{2683}",
-        Roll::Five => "\u{2684}",
-        Roll::Six => "\u{2685}",
+        Roll::One => Icon("\u{2680}"),
+        Roll::Two => Icon("\u{2681}"),
+        Roll::Three => Icon("\u{2682}"),
+        Roll::Four => Icon("\u{2683}"),
+        Roll::Five => Icon("\u{2684}"),
+        Roll::Six => Icon("\u{2685}"),
     }
 }
 
@@ -740,7 +814,7 @@ fn words_and_actions(paragraph: &str, color: Color) -> StyledText {
 
 fn trouble(trouble: &Trouble) -> impl IntoElement + use<> {
     div()
-        .w(px(768.0))
+        .w(COLUMN)
         .px(px(16.0))
         .py(px(8.0))
         .rounded(px(12.0))
@@ -749,9 +823,10 @@ fn trouble(trouble: &Trouble) -> impl IntoElement + use<> {
         .child(trouble.to_string())
 }
 
-fn writing_box(width: gpui::Pixels) -> gpui::Div {
+fn writing_box(width: Pixels) -> gpui::Div {
     div()
         .w(width)
+        .min_w(width) // without it the words can be broken at every space
         .px(px(16.0))
         .py(px(12.0))
         .flex()
@@ -761,7 +836,7 @@ fn writing_box(width: gpui::Pixels) -> gpui::Div {
         .bg(CHARACTER_BUBBLE.paint())
 }
 
-fn icon_button(id: &'static str, icon: &'static str, color: Color) -> Stateful<gpui::Div> {
+fn icon_button(id: &'static str, icon: Icon, color: Color) -> Stateful<gpui::Div> {
     div()
         .id(id)
         .flex_shrink_0()
@@ -769,10 +844,10 @@ fn icon_button(id: &'static str, icon: &'static str, color: Color) -> Stateful<g
         .h(px(21.0))
         .flex()
         .items_center()
-        .font_family(ICONS)
+        .font_family(ICONS.0)
         .text_size(px(16.0))
         .text_color(color.paint())
-        .child(icon)
+        .child(icon.0)
 }
 
 fn chip(id: &'static str) -> Stateful<gpui::Div> {

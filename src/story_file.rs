@@ -1,9 +1,10 @@
 use std::{
-    env,
-    fs::{self, File},
+    cmp::Reverse,
+    fs,
     hash::{BuildHasher, Hasher, RandomState},
-    io::{self, Write},
-    path::{Path, PathBuf},
+    path::Path,
+    thread,
+    time::{Duration, SystemTime},
 };
 
 use async_channel::{Receiver, Sender};
@@ -11,25 +12,30 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     card::Card,
+    files::{self, FileError},
     picture_system::PictureFileName,
     stage::{Luck, Padlock},
     trouble::StoryNotOpened,
     turn::{Character, DirectionWords, Message, Vibe, YourWords},
 };
 
-#[derive(Clone, PartialEq)]
-pub struct StoryFileName(pub String);
+const BEFORE_TRYING_AGAIN: Duration = Duration::from_secs(1);
 
 pub struct ShelvedStory {
     pub file_name: StoryFileName,
-    pub story: StoryFile,
+    pub story: Story,
 }
 
+#[derive(Clone, PartialEq)]
+pub struct StoryFileName(pub String);
+
 #[derive(Serialize, Deserialize)]
-pub struct StoryFile {
+#[serde(deny_unknown_fields)]
+pub struct Story {
     pub character: Character,
     pub vibe: Vibe,
-    pub story: Vec<Message>,
+    #[serde(rename = "story")]
+    pub messages: Vec<Message>,
     pub you: YourWords,
     pub direction: DirectionWords,
     pub padlock: Padlock,
@@ -41,21 +47,48 @@ pub struct StoryFile {
     pub picture: Option<PictureFileName>,
 }
 
-pub fn run(stories: Receiver<ShelvedStory>, troubles: Sender<io::Error>) {
-    while let Ok(mut story) = stories.recv_blocking() {
-        while let Ok(newer) = stories.try_recv() {
-            if newer.file_name != story.file_name
-                && let Err(error) = save(&story)
-                && troubles.send_blocking(error).is_err()
-            {
-                return;
+pub enum SavingNews {
+    Saved,
+    NotSaved(FileError),
+}
+
+pub fn run(stories: Receiver<ShelvedStory>, news: Sender<SavingNews>) {
+    while let Ok(story) = stories.recv_blocking() {
+        let mut waiting = vec![story];
+        let mut failed_before = false;
+        loop {
+            while let Ok(newer) = stories.try_recv() {
+                waiting.retain(|story| story.file_name != newer.file_name);
+                waiting.push(newer);
             }
-            story = newer;
-        }
-        if let Err(error) = save(&story)
-            && troubles.send_blocking(error).is_err()
-        {
-            return;
+
+            let mut failed = None;
+            waiting.retain(|story| match save(story) {
+                Ok(()) => false,
+                Err(error) => {
+                    failed = Some(error);
+                    true
+                }
+            });
+
+            match failed {
+                None => {
+                    if failed_before && news.send_blocking(SavingNews::Saved).is_err() {
+                        return;
+                    }
+                    break;
+                }
+                Some(error) => {
+                    if !failed_before && news.send_blocking(SavingNews::NotSaved(error)).is_err() {
+                        return;
+                    }
+                    if stories.is_closed() {
+                        return;
+                    }
+                    failed_before = true;
+                    thread::sleep(BEFORE_TRYING_AGAIN);
+                }
+            }
         }
     }
 }
@@ -67,65 +100,56 @@ pub fn new_file_name() -> StoryFileName {
     ))
 }
 
-pub fn open_all() -> Result<(Vec<ShelvedStory>, Vec<StoryNotOpened>), io::Error> {
-    let stories = folder()?.join("stories");
-    fs::create_dir_all(&stories)?;
-
-    let mut files = Vec::new();
-    for file in fs::read_dir(stories)? {
-        let file = file?;
-        if file.path().extension().is_some_and(|kind| kind == "json") {
-            files.push((file.metadata()?.modified()?, file));
-        }
-    }
-    files.sort_by_key(|(saved, _)| std::cmp::Reverse(*saved));
-
-    let mut shelf = Vec::new();
+pub fn open_all() -> Result<(Vec<ShelvedStory>, Vec<StoryNotOpened>), FileError> {
+    let mut stories = Vec::new();
     let mut not_opened = Vec::new();
-    for (_, file) in files {
-        match open(&file.path()) {
-            Ok(story) => shelf.push(ShelvedStory {
-                file_name: StoryFileName(file.file_name().to_string_lossy().into_owned()),
-                story,
-            }),
+    for path in files::files_in(&files::folder_in_stage("stories")?)? {
+        let (Some(kind), Some(name)) = (path.extension(), path.file_name()) else {
+            continue;
+        };
+        if kind != "json" {
+            continue;
+        }
+        let file_name = StoryFileName(name.to_string_lossy().into_owned());
+        match open(&path) {
+            Ok(story) => stories.push((last_saved(&path), ShelvedStory { file_name, story })),
             Err(error) => not_opened.push(error),
         }
     }
+
+    stories.sort_by_key(|(saved, _)| Reverse(*saved));
+    let shelf = stories.into_iter().map(|(_, story)| story).collect();
     Ok((shelf, not_opened))
 }
 
-pub fn folder() -> Result<PathBuf, io::Error> {
-    env::var_os("APPDATA")
-        .map(|app_data| PathBuf::from(app_data).join("Stage"))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows gave no APPDATA folder"))
+fn last_saved(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).and_then(|about| about.modified()).ok() // a story with no time goes last
 }
 
-fn open(path: &Path) -> Result<StoryFile, StoryNotOpened> {
-    let not_read = |error| StoryNotOpened::NotRead {
-        path: path.to_owned(),
-        error,
-    };
-
-    let file = fs::read(path).map_err(not_read)?;
+fn open(path: &Path) -> Result<Story, StoryNotOpened> {
+    let file = files::read(path).map_err(StoryNotOpened::NotRead)?;
     match serde_json::from_slice(&file) {
         Ok(story) => Ok(story),
         Err(error) => {
             let kept = path.with_extension("json.unopened");
-            fs::rename(path, &kept).map_err(not_read)?;
-            Err(StoryNotOpened::SetAside { error, kept })
+            match files::rename(path, &kept) {
+                Ok(()) => Err(StoryNotOpened::SetAside { error, kept }),
+                Err(because) => Err(StoryNotOpened::NotSetAside {
+                    path: path.to_owned(),
+                    error,
+                    because,
+                }),
+            }
         }
     }
 }
 
-fn save(shelved: &ShelvedStory) -> Result<(), io::Error> {
-    let stories = folder()?.join("stories");
-    fs::create_dir_all(&stories)?;
-
-    let new = stories.join(format!("{}.new", shelved.file_name.0));
-    let mut file = File::create(&new)?;
-    file.write_all(&serde_json::to_vec_pretty(&shelved.story)?)?;
-    file.sync_all()?;
-    drop(file);
-
-    fs::rename(new, stories.join(&shelved.file_name.0))
+fn save(shelved: &ShelvedStory) -> Result<(), FileError> {
+    let path = files::folder_in_stage("stories")?.join(&shelved.file_name.0);
+    let story = serde_json::to_vec_pretty(&shelved.story).map_err(|error| FileError::Failed {
+        act: files::FileAct::Write,
+        path: path.clone(),
+        error: error.into(),
+    })?;
+    files::write_whole_then_replace(&path, &story)
 }

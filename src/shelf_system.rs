@@ -1,38 +1,30 @@
-use std::sync::atomic::Ordering;
-
 use gpui::{Context, Entity, Focusable, Window, prelude::*};
 use gpui_ce_elements::editable_text::{EditableTextState, StringStorage, TextChanged};
 
 use crate::{
     card_system, play_system,
-    stage::{
-        CharacterBox, Direction, DirectionBox, Model, ModelCondition, Padlock, Stage, VibeBox,
-        YouBox,
-    },
-    story_file::{self, ShelvedStory, StoryFile, StoryFileName},
+    stage::{CharacterBox, Direction, DirectionBox, Padlock, Stage, StoryOnStage, VibeBox, YouBox},
+    story_file::{self, ShelvedStory, Story, StoryFileName},
     turn::{Character, DirectionWords, Vibe, YourWords},
 };
 
 pub fn start_new_story(stage: &mut Stage, window: &mut Window, cx: &mut Context<Stage>) {
-    if stage.story.is_empty() {
+    if stage.story.messages.is_empty() {
         stage.open_panel = None;
-        window.focus(&stage.you.0.focus_handle(cx), cx);
+        window.focus(&stage.story.you.0.focus_handle(cx), cx);
         cx.notify();
         return;
     }
 
+    let old = take_off_stage(stage, cx).story;
     let new = ShelvedStory {
         file_name: story_file::new_file_name(),
-        story: StoryFile {
-            character: Character(stage.character.0.read(cx).as_str().to_owned()),
-            vibe: Vibe(stage.vibe.0.read(cx).as_str().to_owned()),
-            story: Vec::new(),
+        story: Story {
+            messages: Vec::new(),
             you: YourWords(String::new()),
             direction: DirectionWords(String::new()),
             padlock: Padlock::Unlocked,
-            luck: stage.luck,
-            cards: card_system::gather(stage, cx),
-            picture: stage.picture.clone(),
+            ..old
         },
     };
     change_story(stage, new, window, cx);
@@ -60,54 +52,62 @@ fn change_story(
     window: &mut Window,
     cx: &mut Context<Stage>,
 ) {
-    play_system::give_back_unused_direction(stage, cx);
-    if let Some(Model {
-        condition: condition @ (ModelCondition::Replying { .. } | ModelCondition::Remembering),
-        ..
-    }) = &mut stage.model
-    {
-        stage.stop.store(true, Ordering::Relaxed);
-        *condition = ModelCondition::LeavingStory;
-    }
-
+    play_system::leave_the_model(stage, cx);
     play_system::save(stage, cx);
-    let left = on_stage(stage, cx);
+    let left = take_off_stage(stage, cx);
     stage.shelf.insert(0, left);
 
-    stage.file_name = next.file_name;
-    stage.character = CharacterBox(writing(next.story.character.0, cx));
-    stage.vibe = VibeBox(writing(next.story.vibe.0, cx));
-    stage.story = next.story.story;
-    stage.you = YouBox(writing(next.story.you.0, cx));
-    stage.direction = Direction {
-        words: DirectionBox(writing(next.story.direction.0, cx)),
-        padlock: next.story.padlock,
-    };
-    stage.luck = next.story.luck;
-    stage.cards = card_system::set_out(next.story.cards, cx);
-    stage.picture = next.story.picture;
+    stage.story = put_on_stage(next, cx);
     stage.troubles.clear();
     stage.open_panel = None;
     play_system::save(stage, cx);
 
-    window.focus(&stage.you.0.focus_handle(cx), cx);
+    window.focus(&stage.story.you.0.focus_handle(cx), cx);
     stage.story_scroll.scroll_to_bottom();
     cx.notify();
 }
 
-pub fn on_stage(stage: &Stage, cx: &Context<Stage>) -> ShelvedStory {
+pub fn put_on_stage(shelved: ShelvedStory, cx: &mut Context<Stage>) -> StoryOnStage {
+    let story = shelved.story;
+    StoryOnStage {
+        file_name: shelved.file_name,
+        character: CharacterBox(writing(story.character.0, cx)),
+        vibe: VibeBox(writing(story.vibe.0, cx)),
+        messages: story.messages,
+        you: YouBox(writing(story.you.0, cx)),
+        direction: Direction {
+            words: DirectionBox(writing(story.direction.0, cx)),
+            padlock: story.padlock,
+        },
+        luck: story.luck,
+        cards: story
+            .cards
+            .into_iter()
+            .map(|card| card_system::put_on_stage(card, cx))
+            .collect(),
+        picture: story.picture,
+    }
+}
+
+pub fn take_off_stage(stage: &Stage, cx: &Context<Stage>) -> ShelvedStory {
+    let story = &stage.story;
     ShelvedStory {
-        file_name: stage.file_name.clone(),
-        story: StoryFile {
-            character: Character(stage.character.0.read(cx).as_str().to_owned()),
-            vibe: Vibe(stage.vibe.0.read(cx).as_str().to_owned()),
-            story: stage.story.clone(),
-            you: YourWords(stage.you.0.read(cx).as_str().to_owned()),
-            direction: DirectionWords(stage.direction.words.0.read(cx).as_str().to_owned()),
-            padlock: stage.direction.padlock,
-            luck: stage.luck,
-            cards: card_system::gather(stage, cx),
-            picture: stage.picture.clone(),
+        file_name: story.file_name.clone(),
+        story: Story {
+            character: Character(story.character.0.read(cx).as_str().to_owned()),
+            vibe: Vibe(story.vibe.0.read(cx).as_str().to_owned()),
+            messages: story.messages.clone(),
+            you: YourWords(story.you.0.read(cx).as_str().to_owned()),
+            direction: play_system::direction_not_yet_followed(stage, cx),
+            padlock: story.direction.padlock,
+            luck: story.luck,
+            cards: story
+                .cards
+                .iter()
+                .map(|card| card_system::take_off(card, cx))
+                .filter(|card| !card_system::has_nothing_on_it(card))
+                .collect(),
+            picture: story.picture.clone(),
         },
     }
 }

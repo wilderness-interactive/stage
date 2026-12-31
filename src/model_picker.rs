@@ -1,57 +1,41 @@
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-};
-
 use gpui::Context;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     file_picker::{Picked, pick_file},
+    files::{self, FileAct, FileError},
     model_system::Order,
     play_system,
-    stage::{Model, ModelCondition, Stage},
-    story_file::folder,
+    stage::{Model, ModelCondition, ModelPath, Stage},
     tokens::Percent,
-    trouble::Trouble,
+    trouble::{RememberedModelError, Trouble},
     trouble_log,
 };
 
+const REMEMBERED: &str = "model.json";
+
 #[derive(Serialize, Deserialize)]
 struct Remembered {
-    model: PathBuf,
+    model: ModelPath,
 }
 
-pub fn choose_model(stage: &mut Stage, cx: &mut Context<Stage>) {
-    if let Some(Model {
-        condition:
-            ModelCondition::Loading(_)
-            | ModelCondition::Replying { .. }
-            | ModelCondition::Remembering
-            | ModelCondition::LeavingStory,
-        ..
-    }) = stage.model
-    {
-        return;
-    }
-
+pub fn choose_model(cx: &mut Context<Stage>) {
     let picked = pick_file("Choose a model", cx);
     cx.spawn(async move |stage, cx| {
         let picked = picked.await;
         stage
             .update(cx, |stage, cx| {
                 match picked {
-                    Picked::File(path) => {
+                    Ok(Picked::File(path)) => {
+                        let path = ModelPath(path);
                         let remembered = remember(&path);
-                        load(stage, path);
+                        load(stage, path, cx);
                         if let Err(error) = remembered {
                             trouble_log::raise(stage, Trouble::ModelNotRemembered(error));
                         }
                     }
-                    Picked::Nothing => {}
-                    Picked::NotOpened(said) => {
-                        trouble_log::raise(stage, Trouble::FilePickerNotOpened(said));
-                    }
+                    Ok(Picked::Nothing) => {}
+                    Err(error) => trouble_log::raise(stage, Trouble::FilePickerNotOpened(error)),
                 }
                 cx.notify();
             })
@@ -60,7 +44,8 @@ pub fn choose_model(stage: &mut Stage, cx: &mut Context<Stage>) {
     .detach();
 }
 
-pub fn load(stage: &mut Stage, path: PathBuf) {
+pub fn load(stage: &mut Stage, path: ModelPath, cx: &mut Context<Stage>) {
+    play_system::leave_the_model(stage, cx);
     match stage.orders.try_send(Order::LoadModel(path.clone())) {
         Ok(()) => {
             stage.troubles.clear();
@@ -69,25 +54,32 @@ pub fn load(stage: &mut Stage, path: PathBuf) {
                 condition: ModelCondition::Loading(Percent(0)),
             });
         }
-        Err(_) => play_system::model_thread_ended(stage),
+        Err(_) => play_system::model_thread_ended(stage, cx),
     }
 }
 
-pub fn remembered() -> Result<Option<PathBuf>, io::Error> {
-    let file = match fs::read(folder()?.join("model.json")) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let remembered: Remembered = serde_json::from_slice(&file)?;
+pub fn remembered() -> Result<Option<ModelPath>, RememberedModelError> {
+    let path = files::stage_folder()
+        .map_err(RememberedModelError::NotRead)?
+        .join(REMEMBERED);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let file = files::read(&path).map_err(RememberedModelError::NotRead)?;
+    let remembered: Remembered =
+        serde_json::from_slice(&file).map_err(RememberedModelError::NotUnderstood)?;
     Ok(Some(remembered.model))
 }
 
-fn remember(model: &Path) -> Result<(), io::Error> {
-    let folder = folder()?;
-    fs::create_dir_all(&folder)?;
+fn remember(model: &ModelPath) -> Result<(), FileError> {
+    let path = files::stage_folder()?.join(REMEMBERED);
     let remembered = serde_json::to_vec_pretty(&Remembered {
-        model: model.to_owned(),
+        model: model.clone(),
+    })
+    .map_err(|error| FileError::Failed {
+        act: FileAct::Write,
+        path: path.clone(),
+        error: error.into(),
     })?;
-    fs::write(folder.join("model.json"), remembered)
+    files::write_whole_then_replace(&path, &remembered)
 }

@@ -22,7 +22,7 @@ pub struct CharacterWords(pub String);
 pub struct Telling {
     pub system_prompt: SystemPrompt,
     pub character: Character,
-    pub story: Vec<Message>,
+    pub messages: Vec<Message>,
 }
 
 pub struct Memory {

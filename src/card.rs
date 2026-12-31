@@ -1,17 +1,29 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Card {
-    pub names: CardNames,
+    pub names: Vec<CardName>,
+    pub introduction: Introduction,
     pub words: CardWords,
     #[serde(default)]
-    pub before: Option<CardWords>,
+    pub earlier: Vec<EarlierCard>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub struct CardNames(pub String); // "Dennis, the man on the ladder"
+#[serde(deny_unknown_fields)]
+pub struct EarlierCard {
+    pub introduction: Introduction,
+    pub words: CardWords,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct CardName(pub String);
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Introduction(pub String);
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct CardWords(pub String);
 
 pub struct World {

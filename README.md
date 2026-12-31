@@ -18,7 +18,7 @@ Stage runs a language model on your own computer and gives it one character, or 
 
 **The dice.** Switch them on and Stage rolls for you every time you try something, and the character has to play what it rolled. A one goes badly wrong. A four works, at a price. The model never makes the roll, so it can't be nice to you.
 
-**The world.** Write a card for each person and place. The model always knows they exist, and is only given the whole card when their name comes up, so you can have hundreds. Press **Remember this story**, and it writes down what everybody now knows about you. Start a new story, and they still do.
+**The world.** Write a card for each person and place. The model always knows who they are, and is only given the whole card when their name comes up. Press **Remember this story**, and it writes down what everybody now knows about you. Start a new story, and they still do.
 
 > "Well. If it isn't the pastry man."
 >
@@ -32,7 +32,7 @@ It's more like directing your own movie while playing.
 
 ## What you need
 
-- Windows, and an NVIDIA graphics card. It was made on an RTX 5090 with 32 GB of memory.
+- Windows, and an NVIDIA graphics card. It was made on an RTX 5090 with 32 GB of memory. Muse needs about 26 GB of that free. If the answers come very slowly, the card is too full, so close something else that uses it.
 - A Muse Glimmer 1.5 model as a `.gguf` file. Stage writes its prompts in Muse's own format, so other models won't play properly yet. The copy it was made with is 26 GB.
 - To build it: Rust 1.101 or newer, CUDA, CMake, Ninja, and the Visual Studio C++ build tools.
 

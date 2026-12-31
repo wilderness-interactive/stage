@@ -1,7 +1,7 @@
 use llama_cpp_2::{token::LlamaToken, vocab::LlamaVocab};
 
 use crate::{
-    card::{Card, CardNames, CardWords},
+    card::{Card, CardWords, Introduction},
     card_system,
     turn::{Memory, Message, Roll, Telling, Turn},
 };
@@ -21,7 +21,7 @@ Use the appropriate recipient for each message:
 
 # Valid recipients: "self", "commentary", "user"."##;
 
-const THE_USER_SPEAKS_FOR_THEMSELVES: &str = "Go straight to what comes of what the user's person just said and did, and show it through to how it turns out. Do not repeat their words back, and do not give them new ones. Stop where the user would answer.";
+const THE_USER_SPEAKS_FOR_THEMSELVES: &str = "In this reply, only other people speak. Go straight to what comes of what the user's person just said and did, and show it through to how it turns out. Every line in quotation marks belongs to somebody other than the user's person. Stop where the user would answer.";
 
 pub struct Heading(pub String);
 
@@ -29,6 +29,12 @@ enum Role {
     System,
     User,
     CharacterToUser,
+}
+
+pub enum Mark {
+    Start,
+    Message,
+    EndOfMessage,
 }
 
 pub enum Part {
@@ -47,7 +53,7 @@ pub fn write_story(vocab: &LlamaVocab, telling: &Telling) -> Vec<LlamaToken> {
     );
     write_message(vocab, &mut prompt, Role::System, &system);
 
-    for message in &telling.story {
+    for message in &telling.messages {
         match message {
             Message::You { words, .. } => write_message(vocab, &mut prompt, Role::User, &words.0),
             Message::Character { words } => {
@@ -68,21 +74,17 @@ pub fn write_after_the_story(vocab: &LlamaVocab, turn: &Turn) -> Vec<LlamaToken>
         for card in &turn.world.elsewhere {
             world.push_str(&format!(
                 "\n- {}: {}",
-                card.names.0.trim(),
-                card_system::first_sentence(&card.words)
+                card_system::names_in_a_line(&card.names),
+                card.introduction.0.trim()
             ));
         }
         write_message(vocab, &mut prompt, Role::System, &world);
     }
     if !turn.world.in_the_scene.is_empty() {
         let mut scene =
-            "In this scene. All of this is true, and what anybody remembers here really happened, before this story began. Let it show in how they treat the user's person. Play it, and do not recite it:".to_owned();
+            "In this scene. All of this is true, and what anybody here remembers really happened, in this story or before it. Let it show in how they treat the user's person. Play it, and do not recite it:".to_owned();
         for card in &turn.world.in_the_scene {
-            scene.push_str(&format!(
-                "\n\n## {}\n{}",
-                card.names.0.trim(),
-                card.words.0.trim()
-            ));
+            scene.push_str(&whole_card(card));
         }
         write_message(vocab, &mut prompt, Role::System, &scene);
     }
@@ -130,19 +132,16 @@ Go through everybody who was in the story, one at a time. Write a card for each 
 
 Write each card like this:
 
-## Their name
-One short sentence saying who they are. Then what they are like. Then what they now know and remember about the user's person, as plain facts. Always call them "the user's person", and if they gave a name, say once what it is, like this: the user's person (Sam).
+## Their name, and anything else they are called, with commas between
+Who they are, in one short sentence, on a line of its own.
+What they are like. Then what they now know and remember about the user's person, as plain facts. Always call them "the user's person", and if they gave a name, say once what it is, like this: the user's person (Sam).
 
 Keep everything a card already says, unless the story changed it. A card is at most 120 words. Write the cards and nothing else."##
         .to_owned();
     if !memory.cards.is_empty() {
         request.push_str("\n\nThe cards so far:");
         for card in &memory.cards {
-            request.push_str(&format!(
-                "\n\n## {}\n{}",
-                card.names.0.trim(),
-                card.words.0.trim()
-            ));
+            request.push_str(&whole_card(card));
         }
     }
 
@@ -153,19 +152,41 @@ Keep everything a card already says, unless the story changed it. A card is at m
 }
 
 pub fn read_cards(written: &str) -> Vec<Card> {
-    written
+    let from_the_first_line = format!("\n{written}");
+    from_the_first_line
         .split("\n## ")
+        .skip(1)
         .filter_map(|card| {
-            let card = card.trim().trim_start_matches("## ");
-            let (names, words) = card.split_once('\n')?;
-            let (names, words) = (names.trim(), words.trim());
-            (!names.is_empty() && !words.is_empty()).then(|| Card {
-                names: CardNames(names.to_owned()),
-                words: CardWords(words.to_owned()),
-                before: None,
+            let (names, about) = card.trim().split_once('\n')?;
+            let names = card_system::names_from_a_line(names);
+            let about = about.trim();
+            let (introduction, words) = about.split_once('\n').unwrap_or((about, ""));
+            (!names.is_empty() && !introduction.is_empty()).then(|| Card {
+                names,
+                introduction: Introduction(introduction.trim().to_owned()),
+                words: CardWords(words.trim().to_owned()),
+                earlier: Vec::new(),
             })
         })
         .collect()
+}
+
+fn whole_card(card: &Card) -> String {
+    format!(
+        "\n\n## {}\n{}\n{}",
+        card_system::names_in_a_line(&card.names),
+        card.introduction.0.trim(),
+        card.words.0.trim()
+    )
+}
+
+pub fn mark(words: &str) -> Option<Mark> {
+    match words {
+        "<|start|>" => Some(Mark::Start),
+        "<|message|>" => Some(Mark::Message),
+        "<|eom|>" => Some(Mark::EndOfMessage),
+        _ => None,
+    }
 }
 
 pub fn part_under(heading: &Heading) -> Part {
