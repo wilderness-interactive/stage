@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 
+mod card;
+mod card_system;
 mod file_picker;
 mod llama_log;
 mod model_error;
@@ -129,6 +131,7 @@ fn main() {
                             direction: DirectionWords(String::new()),
                             padlock: Padlock::Unlocked,
                             luck: Luck::Off,
+                            cards: Vec::new(),
                             picture: None,
                         },
                     }
@@ -149,6 +152,7 @@ fn main() {
                         padlock: story.padlock,
                     },
                     luck: story.luck,
+                    cards: card_system::set_out(story.cards, cx),
                     picture: story.picture,
                     picture_shelf,
                     troubles: Vec::new(),

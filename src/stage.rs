@@ -9,6 +9,7 @@ use gpui_ce_elements::editable_text::EditableTextState;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    card::CardWords,
     model_system::Order,
     picture_system::{PictureFileName, PictureShelf},
     story_file::{ShelvedStory, StoryFileName},
@@ -27,6 +28,7 @@ pub struct Stage {
     pub you: YouBox,
     pub direction: Direction,
     pub luck: Luck,
+    pub cards: Vec<CardOnStage>,
     pub picture: Option<PictureFileName>,
     pub picture_shelf: PictureShelf,
     pub troubles: Vec<Trouble>,
@@ -45,6 +47,20 @@ pub struct YouBox(pub Entity<EditableTextState>);
 
 pub struct DirectionBox(pub Entity<EditableTextState>);
 
+pub struct NamesBox(pub Entity<EditableTextState>);
+
+pub struct CardWordsBox(pub Entity<EditableTextState>);
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct CardId(pub u64);
+
+pub struct CardOnStage {
+    pub id: CardId,
+    pub names: NamesBox,
+    pub words: CardWordsBox,
+    pub before: Option<CardWords>,
+}
+
 pub struct Model {
     pub path: PathBuf,
     pub condition: ModelCondition,
@@ -54,6 +70,7 @@ pub enum ModelCondition {
     Loading(Percent),
     Ready,
     Replying { direction: Option<DirectionWords> },
+    Remembering,
     LeavingStory,
     Failed,
 }
@@ -80,6 +97,8 @@ pub enum Luck {
 pub enum Panel {
     Character,
     Vibe,
+    World,
+    Card(CardId),
     Pictures,
     Stories,
 }

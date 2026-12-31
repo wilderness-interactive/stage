@@ -10,6 +10,7 @@ use async_channel::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    card::Card,
     picture_system::PictureFileName,
     stage::{Luck, Padlock},
     trouble::StoryNotOpened,
@@ -34,6 +35,8 @@ pub struct StoryFile {
     pub padlock: Padlock,
     #[serde(default)]
     pub luck: Luck,
+    #[serde(default)]
+    pub cards: Vec<Card>,
     #[serde(default)]
     pub picture: Option<PictureFileName>,
 }

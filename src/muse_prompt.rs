@@ -1,6 +1,10 @@
 use llama_cpp_2::{token::LlamaToken, vocab::LlamaVocab};
 
-use crate::turn::{Message, Roll, Turn};
+use crate::{
+    card::{Card, CardNames, CardWords},
+    card_system,
+    turn::{Memory, Message, Roll, Telling, Turn},
+};
 
 const BEFORE_THE_SYSTEM_PROMPT: &str =
     "You are an open source large language model trained by Meta Superintelligence Labs
@@ -33,17 +37,17 @@ pub enum Part {
     Speaking,
 }
 
-pub fn write_story(vocab: &LlamaVocab, turn: &Turn) -> Vec<LlamaToken> {
+pub fn write_story(vocab: &LlamaVocab, telling: &Telling) -> Vec<LlamaToken> {
     let mut prompt = vec![vocab.bos()];
 
     let system = format!(
         "{BEFORE_THE_SYSTEM_PROMPT}\n\n{}\n\n{}\n\n{AFTER_THE_CHARACTER}",
-        turn.system_prompt.0.trim(),
-        turn.character.0.trim()
+        telling.system_prompt.0.trim(),
+        telling.character.0.trim()
     );
     write_message(vocab, &mut prompt, Role::System, &system);
 
-    for message in &turn.story {
+    for message in &telling.story {
         match message {
             Message::You { words, .. } => write_message(vocab, &mut prompt, Role::User, &words.0),
             Message::Character { words } => {
@@ -55,9 +59,33 @@ pub fn write_story(vocab: &LlamaVocab, turn: &Turn) -> Vec<LlamaToken> {
     prompt
 }
 
-pub fn write_vibe_direction_and_opening(vocab: &LlamaVocab, turn: &Turn) -> Vec<LlamaToken> {
+pub fn write_after_the_story(vocab: &LlamaVocab, turn: &Turn) -> Vec<LlamaToken> {
     let mut prompt = Vec::new();
 
+    if !turn.world.elsewhere.is_empty() {
+        let mut world =
+            "Others in this world. Bring one in when the story calls for them:".to_owned();
+        for card in &turn.world.elsewhere {
+            world.push_str(&format!(
+                "\n- {}: {}",
+                card.names.0.trim(),
+                card_system::first_sentence(&card.words)
+            ));
+        }
+        write_message(vocab, &mut prompt, Role::System, &world);
+    }
+    if !turn.world.in_the_scene.is_empty() {
+        let mut scene =
+            "In this scene. All of this is true, and what anybody remembers here really happened, before this story began. Let it show in how they treat the user's person. Play it, and do not recite it:".to_owned();
+        for card in &turn.world.in_the_scene {
+            scene.push_str(&format!(
+                "\n\n## {}\n{}",
+                card.names.0.trim(),
+                card.words.0.trim()
+            ));
+        }
+        write_message(vocab, &mut prompt, Role::System, &scene);
+    }
     if let Some(vibe) = &turn.vibe {
         write_message(vocab, &mut prompt, Role::System, &vibe.0);
     }
@@ -93,6 +121,51 @@ pub fn write_vibe_direction_and_opening(vocab: &LlamaVocab, turn: &Turn) -> Vec<
     prompt.extend(vocab.tokenize(b"<|start|>assistant", false, true));
 
     prompt
+}
+
+pub fn write_memory_after_the_story(vocab: &LlamaVocab, memory: &Memory) -> Vec<LlamaToken> {
+    let mut request = r##"The story stops here for a moment. Write down who and what is in this world, so that it can be remembered in another story.
+
+Write a card for every person or place the story has changed, and a new card for every new one that matters. Do not write one for the user's person. Leave out any card that has not changed.
+
+Write each card like this:
+
+## Their name
+One short sentence saying who they are. Then what they are like. Then what they now know and remember about the user's person, as plain facts. Always call them "the user's person", and if they gave a name, say once what it is, like this: the user's person (Sam).
+
+Keep everything a card already says, unless the story changed it. A card is at most 120 words. Write the cards and nothing else."##
+        .to_owned();
+    if !memory.cards.is_empty() {
+        request.push_str("\n\nThe cards so far:");
+        for card in &memory.cards {
+            request.push_str(&format!(
+                "\n\n## {}\n{}",
+                card.names.0.trim(),
+                card.words.0.trim()
+            ));
+        }
+    }
+
+    let mut prompt = Vec::new();
+    write_message(vocab, &mut prompt, Role::System, &request);
+    prompt.extend(vocab.tokenize(b"<|start|>assistant", false, true));
+    prompt
+}
+
+pub fn read_cards(written: &str) -> Vec<Card> {
+    written
+        .split("\n## ")
+        .filter_map(|card| {
+            let card = card.trim().trim_start_matches("## ");
+            let (names, words) = card.split_once('\n')?;
+            let (names, words) = (names.trim(), words.trim());
+            (!names.is_empty() && !words.is_empty()).then(|| Card {
+                names: CardNames(names.to_owned()),
+                words: CardWords(words.to_owned()),
+                before: None,
+            })
+        })
+        .collect()
 }
 
 pub fn part_under(heading: &Heading) -> Part {

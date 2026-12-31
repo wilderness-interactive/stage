@@ -7,14 +7,15 @@ use gpui::{Context, Entity, Focusable, Window, px};
 use gpui_ce_elements::editable_text::EditableTextState;
 
 use crate::{
+    card_system,
     model_system::{News, Order},
     shelf_system,
     stage::{Luck, Model, ModelCondition, Padlock, Panel, Stage},
     trouble::Trouble,
     trouble_log,
     turn::{
-        Character, CharacterWords, DirectionWords, Message, Roll, SystemPrompt, Turn, Vibe,
-        YourWords,
+        Character, CharacterWords, DirectionWords, Memory, Message, Roll, SystemPrompt, Telling,
+        Turn, Vibe, YourWords,
     },
 };
 
@@ -28,10 +29,11 @@ const DICE: [Roll; 6] = [
 ];
 
 pub fn take_turn(stage: &mut Stage, cx: &mut Context<Stage>) {
-    let Some(model) = &mut stage.model else {
-        return;
-    };
-    let ModelCondition::Ready = model.condition else {
+    let Some(Model {
+        condition: ModelCondition::Ready,
+        ..
+    }) = stage.model
+    else {
         return;
     };
 
@@ -45,21 +47,25 @@ pub fn take_turn(stage: &mut Stage, cx: &mut Context<Stage>) {
         });
         stage.you.0.update(cx, |you, cx| you.emplace("", cx));
     }
-    let Some(Message::You { roll, .. }) = stage.story.last() else {
+    let Some(&Message::You { roll, .. }) = stage.story.last() else {
         return;
     };
 
     let direction = written(&stage.direction.words.0, cx).map(DirectionWords);
     let turn = Turn {
-        system_prompt: SystemPrompt(include_str!("story_prompt.txt")),
-        character: Character(stage.character.0.read(cx).as_str().to_owned()),
-        story: stage.story.clone(),
+        world: card_system::world(
+            &card_system::gather(stage, cx),
+            &stage.story,
+            direction.as_ref(),
+        ),
+        telling: telling(stage, cx),
         vibe: written(&stage.vibe.0, cx).map(Vibe),
         direction: direction.clone(),
-        roll: *roll,
+        roll,
     };
 
     stage.troubles.clear();
+    stage.open_panel = None;
     stage.stop.store(false, Ordering::Relaxed);
     match stage.orders.try_send(Order::TakeTurn(turn)) {
         Ok(()) => {
@@ -70,7 +76,7 @@ pub fn take_turn(stage: &mut Stage, cx: &mut Context<Stage>) {
                     .0
                     .update(cx, |words, cx| words.emplace("", cx));
             }
-            model.condition = ModelCondition::Replying { direction };
+            set_condition(stage, ModelCondition::Replying { direction });
         }
         Err(_) => model_thread_ended(stage),
     }
@@ -78,6 +84,36 @@ pub fn take_turn(stage: &mut Stage, cx: &mut Context<Stage>) {
     stage.story_scroll.scroll_to_bottom();
     save(stage, cx);
     cx.notify();
+}
+
+pub fn remember_story(stage: &mut Stage, cx: &mut Context<Stage>) {
+    let Some(Model {
+        condition: ModelCondition::Ready,
+        ..
+    }) = stage.model
+    else {
+        return;
+    };
+
+    let memory = Memory {
+        telling: telling(stage, cx),
+        cards: card_system::gather(stage, cx),
+    };
+    stage.troubles.clear();
+    stage.stop.store(false, Ordering::Relaxed);
+    match stage.orders.try_send(Order::Remember(memory)) {
+        Ok(()) => set_condition(stage, ModelCondition::Remembering),
+        Err(_) => model_thread_ended(stage),
+    }
+    cx.notify();
+}
+
+fn telling(stage: &Stage, cx: &Context<Stage>) -> Telling {
+    Telling {
+        system_prompt: SystemPrompt(include_str!("story_prompt.txt")),
+        character: Character(stage.character.0.read(cx).as_str().to_owned()),
+        story: stage.story.clone(),
+    }
 }
 
 pub fn stop(stage: &mut Stage) {
@@ -116,7 +152,12 @@ pub fn open_or_close(
     let writing = match stage.open_panel {
         Some(Panel::Character) => &stage.character.0,
         Some(Panel::Vibe) => &stage.vibe.0,
-        Some(Panel::Pictures | Panel::Stories) | None => &stage.you.0,
+        Some(Panel::Card(id)) => stage
+            .cards
+            .iter()
+            .find(|card| card.id == id)
+            .map_or(&stage.you.0, |card| &card.words.0),
+        Some(Panel::World | Panel::Pictures | Panel::Stories) | None => &stage.you.0,
     };
     window.focus(&writing.focus_handle(cx), cx);
     cx.notify();
@@ -144,6 +185,16 @@ pub fn hear(stage: &mut Stage, news: News, cx: &mut Context<Stage>) {
             give_back_unused_direction(stage, cx);
             set_condition(stage, ModelCondition::Ready);
             save(stage, cx);
+        }
+        News::Remembered(cards) => {
+            if let Some(Model {
+                condition: ModelCondition::Remembering,
+                ..
+            }) = stage.model
+            {
+                card_system::remember(stage, cards, cx);
+            }
+            set_condition(stage, ModelCondition::Ready);
         }
         News::TurnFailed(error) => {
             give_back_unused_direction(stage, cx);

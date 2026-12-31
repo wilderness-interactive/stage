@@ -71,6 +71,7 @@ pub enum TurnError {
         place: Place,
     },
     SaidNothing,
+    WroteNoCards,
     EndOfStoryNotKept(StateSeqError),
     EndOfStoryNotReturnedTo(StateSeqError),
     VibeAndDirectionNotTakenOut(KvCacheConversionError),
@@ -105,6 +106,12 @@ impl fmt::Display for TurnError {
                 write!(
                     f,
                     "The model finished its turn without saying anything. Send again to let it try once more."
+                )
+            }
+            TurnError::WroteNoCards => {
+                write!(
+                    f,
+                    "The model did not write any cards. Press Remember this story to let it try once more."
                 )
             }
             TurnError::EndOfStoryNotKept(error) => {

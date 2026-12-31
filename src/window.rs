@@ -8,8 +8,9 @@ use gpui::{
 use gpui_ce_elements::editable_text::{EditableTextState, text_area, text_input};
 
 use crate::{
-    model_picker, picture_system, play_system, shelf_system,
-    stage::{Luck, Model, ModelCondition, Padlock, Panel, Stage},
+    card::CardWords,
+    card_system, model_picker, picture_system, play_system, shelf_system,
+    stage::{CardOnStage, Luck, Model, ModelCondition, Padlock, Panel, Stage},
     trouble::Trouble,
     turn::{Message, Roll},
 };
@@ -90,6 +91,7 @@ impl Render for StageWindow {
             .child(self.model_chip(stage, cx))
             .child(self.panel_chip(stage, Panel::Character, "Character", &stage.character.0, cx))
             .child(self.panel_chip(stage, Panel::Vibe, "Vibe", &stage.vibe.0, cx))
+            .child(self.shelf_chip(stage, Panel::World, "World", cx))
             .child(self.shelf_chip(stage, Panel::Pictures, "Picture", cx))
             .child(self.shelf_chip(stage, Panel::Stories, "Story", cx));
 
@@ -170,7 +172,7 @@ impl StageWindow {
     fn you_box(&self, stage: &Stage, cx: &Context<Self>) -> impl IntoElement + use<> {
         let button = match &stage.model {
             Some(Model {
-                condition: ModelCondition::Replying { .. },
+                condition: ModelCondition::Replying { .. } | ModelCondition::Remembering,
                 ..
             }) => {
                 icon_button("stop", STOP, TERRACOTTA).on_click(cx.listener(|window, _, _, cx| {
@@ -215,7 +217,6 @@ impl StageWindow {
                 icon_button("luck", die(Roll::Five), luck)
                     .font_family(DICE)
                     .text_size(px(20.0))
-                    .h(px(21.0))
                     .on_click(cx.listener(|window, _, _, cx| {
                         window.stage.update(cx, play_system::turn_luck);
                     })),
@@ -259,6 +260,7 @@ impl StageWindow {
                     ModelCondition::Ready
                     | ModelCondition::Replying { .. }
                     | ModelCondition::LeavingStory => None,
+                    ModelCondition::Remembering => Some("remembering".to_owned()),
                 };
                 (file.to_string_lossy().into_owned(), condition)
             }
@@ -266,7 +268,7 @@ impl StageWindow {
         };
 
         chip("model")
-            .max_w(px(300.0))
+            .max_w(px(232.0))
             .child(div().truncate().child(name))
             .children(condition.map(|condition| {
                 div()
@@ -290,7 +292,7 @@ impl StageWindow {
         let words: SharedString = words.read(cx).as_str().trim().replace('\n', " ").into();
 
         chip(name)
-            .w(px(150.0))
+            .w(px(144.0))
             .when(stage.open_panel == Some(panel), |chip| {
                 chip.border_color(TERRACOTTA.paint())
             })
@@ -312,11 +314,14 @@ impl StageWindow {
         name: &'static str,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        let is_open = match stage.open_panel {
+            Some(Panel::Card(_)) => panel == Panel::World,
+            open_panel => open_panel == Some(panel),
+        };
+
         chip(name)
             .flex_shrink_0()
-            .when(stage.open_panel == Some(panel), |chip| {
-                chip.border_color(TERRACOTTA.paint())
-            })
+            .when(is_open, |chip| chip.border_color(TERRACOTTA.paint()))
             .child(div().font_weight(FontWeight::MEDIUM).child(name))
             .on_click(cx.listener(move |stage_window, _, window, cx| {
                 stage_window.stage.update(cx, |stage, cx| {
@@ -339,9 +344,125 @@ impl StageWindow {
                 "How the character is, every turn, until you change it",
             )
             .into_any_element(),
+            Panel::World => self.world(stage, cx).into_any_element(),
+            Panel::Card(id) => match stage.cards.iter().find(|card| card.id == id) {
+                Some(card) => self.card(card, cx).into_any_element(),
+                None => self.world(stage, cx).into_any_element(),
+            },
             Panel::Pictures => self.pictures(stage, cx).into_any_element(),
             Panel::Stories => self.shelf(stage, cx).into_any_element(),
         }
+    }
+
+    fn world(&self, stage: &Stage, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let new_card = shelf_row("new card")
+            .child(div().text_color(TERRACOTTA.paint()).child("New card"))
+            .on_click(cx.listener(|stage_window, _, window, cx| {
+                stage_window.stage.update(cx, |stage, cx| {
+                    card_system::write_new_card(stage, window, cx);
+                });
+            }));
+        let remember = match &stage.model {
+            Some(Model {
+                condition: ModelCondition::Ready,
+                ..
+            }) if !stage.story.is_empty() => Some(
+                shelf_row("remember")
+                    .child(
+                        div()
+                            .text_color(TERRACOTTA.paint())
+                            .child("Remember this story"),
+                    )
+                    .child(quiet_line(
+                        "Muse writes down what everybody now knows, for this story and the next",
+                    ))
+                    .on_click(cx.listener(|stage_window, _, _, cx| {
+                        stage_window.stage.update(cx, play_system::remember_story);
+                    })),
+            ),
+            Some(Model {
+                condition: ModelCondition::Remembering,
+                ..
+            }) => Some(shelf_row("remember").child(quiet_line("Remembering this story"))),
+            Some(_) | None => None,
+        };
+        let cards = stage.cards.iter().map(|card| {
+            let id = card.id;
+            let names = card.names.0.read(cx).as_str().trim().to_owned();
+            let words = CardWords(card.words.0.read(cx).as_str().to_owned());
+
+            shelf_row(("card", id.0))
+                .child(div().truncate().child(names))
+                .child(quiet_line(card_system::first_sentence(&words).to_owned()))
+                .on_click(cx.listener(move |stage_window, _, window, cx| {
+                    stage_window.stage.update(cx, |stage, cx| {
+                        play_system::open_or_close(stage, Panel::Card(id), window, cx);
+                    });
+                }))
+        });
+
+        panel_list("world")
+            .child(new_card)
+            .children(remember)
+            .children(cards)
+    }
+
+    fn card(&self, card: &CardOnStage, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let id = card.id;
+        let back = shelf_row("back to the world")
+            .child(
+                div()
+                    .text_color(TERRACOTTA.paint())
+                    .child("Back to the world"),
+            )
+            .on_click(cx.listener(|stage_window, _, window, cx| {
+                stage_window.stage.update(cx, |stage, cx| {
+                    play_system::open_or_close(stage, Panel::World, window, cx);
+                });
+            }));
+        let before = card.before.as_ref().map(|before| {
+            shelf_row("put back")
+                .child(
+                    div()
+                        .text_color(TERRACOTTA.paint())
+                        .child("Put back what it said before"),
+                )
+                .child(quiet_line(before.0.replace('\n', " ")))
+                .on_click(cx.listener(move |stage_window, _, _, cx| {
+                    stage_window
+                        .stage
+                        .update(cx, |stage, cx| card_system::put_back(stage, id, cx));
+                }))
+        });
+
+        panel_list("card")
+            .child(back)
+            .child(
+                div().px(px(12.0)).py(px(8.0)).child(
+                    text_input(("names", id.0))
+                        .state(card.names.0.downgrade())
+                        .placeholder("Their name, and anything else they are called, with commas between")
+                        .placeholder_color(QUIET.paint())
+                        .caret_blink_interval_500ms()
+                        .w_full()
+                        .min_h(px(21.0)),
+                ),
+            )
+            .child(
+                div().px(px(12.0)).py(px(8.0)).child(
+                    text_area(("words", id.0))
+                        .state(card.words.0.downgrade())
+                        .placeholder("Say who they are in the first sentence. Muse always sees that one. The rest is for when they turn up.")
+                        .placeholder_color(QUIET.paint())
+                        .caret_blink_interval_500ms()
+                        .w_full()
+                        .min_h(px(105.0))
+                        .max_h(px(210.0))
+                        .whitespace_normal()
+                        .overflow_y_scroll(),
+                ),
+            )
+            .children(before)
     }
 
     fn pictures(&self, stage: &Stage, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -417,13 +538,7 @@ impl StageWindow {
 
             shelf_row(shelved.file_name.0.clone())
                 .child(div().truncate().child(character))
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(12.0))
-                        .text_color(QUIET.paint())
-                        .child(last_words),
-                )
+                .child(quiet_line(last_words))
                 .on_click(cx.listener(move |stage_window, _, window, cx| {
                     stage_window.stage.update(cx, |stage, cx| {
                         shelf_system::open_story(stage, &file_name, window, cx);
@@ -431,19 +546,29 @@ impl StageWindow {
                 }))
         });
 
-        div()
-            .id("shelf")
-            .w(px(768.0))
-            .max_h(px(336.0))
-            .p(px(8.0))
-            .rounded(px(12.0))
-            .bg(CHARACTER_BUBBLE.paint())
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .child(new_story)
-            .children(stories)
+        panel_list("shelf").child(new_story).children(stories)
     }
+}
+
+fn panel_list(id: &'static str) -> Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .w(px(768.0))
+        .max_h(px(378.0))
+        .p(px(8.0))
+        .rounded(px(12.0))
+        .bg(CHARACTER_BUBBLE.paint())
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+}
+
+fn quiet_line(words: impl Into<SharedString>) -> gpui::Div {
+    div()
+        .truncate()
+        .text_size(px(12.0))
+        .text_color(QUIET.paint())
+        .child(words.into())
 }
 
 fn picture_tile(id: impl Into<ElementId>) -> Stateful<gpui::Div> {
@@ -512,6 +637,7 @@ fn bubble(message: &Message) -> impl IntoElement + use<> {
             .children(roll.map(|roll| {
                 div()
                     .self_end()
+                    .h(px(21.0))
                     .font_family(DICE)
                     .text_size(px(20.0))
                     .text_color(YOUR_ACTIONS.paint())
@@ -640,6 +766,9 @@ fn icon_button(id: &'static str, icon: &'static str, color: Color) -> Stateful<g
         .id(id)
         .flex_shrink_0()
         .cursor_pointer()
+        .h(px(21.0))
+        .flex()
+        .items_center()
         .font_family(ICONS)
         .text_size(px(16.0))
         .text_color(color.paint())

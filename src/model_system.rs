@@ -27,11 +27,12 @@ use llama_cpp_2::{
 };
 
 use crate::{
+    card::Card,
     llama_log,
     model_error::{ModelError, TurnError},
     muse_prompt::{self, Heading, Part},
     tokens::{Percent, Place, Tokens},
-    turn::{CharacterWords, Turn},
+    turn::{CharacterWords, Memory, Turn},
 };
 
 const CONTEXT: Tokens = Tokens(65_536);
@@ -42,6 +43,7 @@ const STORY: i32 = 0; // llama.cpp's sequence id
 pub enum Order {
     LoadModel(PathBuf),
     TakeTurn(Turn),
+    Remember(Memory),
 }
 
 pub enum News {
@@ -50,7 +52,13 @@ pub enum News {
     ModelFailed(ModelError),
     Wrote(CharacterWords),
     ReplyFinished,
+    Remembered(Vec<Card>),
     TurnFailed(TurnError),
+}
+
+enum Listener {
+    StillHere,
+    Gone,
 }
 
 pub struct WindowClosed;
@@ -87,7 +95,7 @@ pub fn run(
     loop {
         order = match order {
             Order::LoadModel(path) => play_with_model(&backend, &path, &orders, &news, &stop)?,
-            Order::TakeTurn(_) => orders.recv_blocking()?,
+            Order::TakeTurn(_) | Order::Remember(_) => orders.recv_blocking()?,
         };
     }
 }
@@ -151,13 +159,19 @@ fn play_with_model(
     news.send_blocking(News::ModelReady)?;
 
     loop {
-        let turn = match orders.recv_blocking()? {
+        let finished = match orders.recv_blocking()? {
             Order::LoadModel(path) => return Ok(Order::LoadModel(path)),
-            Order::TakeTurn(turn) => turn,
+            Order::TakeTurn(turn) => {
+                take_turn(&mut context, &vocab, &mut story_read, &turn, news, stop)
+                    .map(|()| News::ReplyFinished)
+            }
+            Order::Remember(memory) => {
+                remember(&mut context, &vocab, &mut story_read, &memory, stop).map(News::Remembered)
+            }
         };
 
-        match take_turn(&mut context, &vocab, &mut story_read, &turn, news, stop) {
-            Ok(()) => news.send_blocking(News::ReplyFinished)?,
+        match finished {
+            Ok(finished) => news.send_blocking(finished)?,
             Err(error) => {
                 context.clear_kv_cache();
                 story_read.clear();
@@ -175,12 +189,61 @@ fn take_turn(
     news: &Sender<News>,
     stop: &AtomicBool,
 ) -> Result<(), TurnError> {
-    let story = muse_prompt::write_story(vocab, turn);
-    let vibe_direction_and_opening = muse_prompt::write_vibe_direction_and_opening(vocab, turn);
+    let story = muse_prompt::write_story(vocab, &turn.telling);
+    let after = muse_prompt::write_after_the_story(vocab, turn);
 
+    read_story_and_speak(
+        context,
+        vocab,
+        story_read,
+        &story,
+        &after,
+        stop,
+        |words| match news.send_blocking(News::Wrote(words)) {
+            Ok(()) => Listener::StillHere,
+            Err(_) => Listener::Gone,
+        },
+    )
+}
+
+fn remember(
+    context: &mut LlamaContext,
+    vocab: &LlamaVocab,
+    story_read: &mut Vec<LlamaToken>,
+    memory: &Memory,
+    stop: &AtomicBool,
+) -> Result<Vec<Card>, TurnError> {
+    let story = muse_prompt::write_story(vocab, &memory.telling);
+    let after = muse_prompt::write_memory_after_the_story(vocab, memory);
+
+    let mut written = String::new();
+    read_story_and_speak(context, vocab, story_read, &story, &after, stop, |words| {
+        written.push_str(&words.0);
+        Listener::StillHere
+    })?;
+    if stop.load(Ordering::Relaxed) {
+        return Ok(Vec::new());
+    }
+
+    let cards = muse_prompt::read_cards(&written);
+    if cards.is_empty() {
+        return Err(TurnError::WroteNoCards);
+    }
+    Ok(cards)
+}
+
+fn read_story_and_speak(
+    context: &mut LlamaContext,
+    vocab: &LlamaVocab,
+    story_read: &mut Vec<LlamaToken>,
+    story: &[LlamaToken],
+    after: &[LlamaToken],
+    stop: &AtomicBool,
+    hear: impl FnMut(CharacterWords) -> Listener,
+) -> Result<(), TurnError> {
     let story_length = Tokens(story.len());
     let needed = story_length
-        .and(Tokens(vibe_direction_and_opening.len()))
+        .and(Tokens(after.len()))
         .and(KEPT_FOR_THE_REPLY);
     if needed > CONTEXT {
         return Err(TurnError::StoryTooLong {
@@ -207,13 +270,13 @@ fn take_turn(
         .state_seq_get(STORY, LlamaStateSeqFlags::PARTIAL_ONLY)
         .map_err(TurnError::EndOfStoryNotKept)?;
 
-    let reply = write_reply(
+    let spoken = speak(
         context,
         vocab,
-        &vibe_direction_and_opening,
+        after,
         Place::after(Tokens(story_read.len())),
-        news,
         stop,
+        hear,
     );
 
     context
@@ -223,19 +286,19 @@ fn take_turn(
         .kv_cache_seq_rm(STORY, Some(story_read.len() as u32), None)
         .map_err(TurnError::VibeAndDirectionNotTakenOut)?;
 
-    reply
+    spoken
 }
 
-fn write_reply(
+fn speak(
     context: &mut LlamaContext,
     vocab: &LlamaVocab,
-    vibe_direction_and_opening: &[LlamaToken],
+    after: &[LlamaToken],
     end_of_story: Place,
-    news: &Sender<News>,
     stop: &AtomicBool,
+    mut hear: impl FnMut(CharacterWords) -> Listener,
 ) -> Result<(), TurnError> {
     let mut place = end_of_story;
-    for piece in vibe_direction_and_opening.chunks(READ_AT_ONCE.0) {
+    for piece in after.chunks(READ_AT_ONCE.0) {
         if stop.load(Ordering::Relaxed) {
             return Ok(());
         }
@@ -277,10 +340,7 @@ fn write_reply(
             (Part::Thinking, _) => {}
             (Part::Speaking, _) => {
                 spoke = true;
-                if news
-                    .send_blocking(News::Wrote(CharacterWords(words)))
-                    .is_err()
-                {
+                if let Listener::Gone = hear(CharacterWords(words)) {
                     return Ok(());
                 }
             }

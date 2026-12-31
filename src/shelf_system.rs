@@ -4,7 +4,7 @@ use gpui::{Context, Entity, Focusable, Window, prelude::*};
 use gpui_ce_elements::editable_text::{EditableTextState, StringStorage, TextChanged};
 
 use crate::{
-    play_system,
+    card_system, play_system,
     stage::{
         CharacterBox, Direction, DirectionBox, Model, ModelCondition, Padlock, Stage, VibeBox,
         YouBox,
@@ -14,6 +14,13 @@ use crate::{
 };
 
 pub fn start_new_story(stage: &mut Stage, window: &mut Window, cx: &mut Context<Stage>) {
+    if stage.story.is_empty() {
+        stage.open_panel = None;
+        window.focus(&stage.you.0.focus_handle(cx), cx);
+        cx.notify();
+        return;
+    }
+
     let new = ShelvedStory {
         file_name: story_file::new_file_name(),
         story: StoryFile {
@@ -24,6 +31,7 @@ pub fn start_new_story(stage: &mut Stage, window: &mut Window, cx: &mut Context<
             direction: DirectionWords(String::new()),
             padlock: Padlock::Unlocked,
             luck: stage.luck,
+            cards: card_system::gather(stage, cx),
             picture: stage.picture.clone(),
         },
     };
@@ -54,7 +62,7 @@ fn change_story(
 ) {
     play_system::give_back_unused_direction(stage, cx);
     if let Some(Model {
-        condition: condition @ ModelCondition::Replying { .. },
+        condition: condition @ (ModelCondition::Replying { .. } | ModelCondition::Remembering),
         ..
     }) = &mut stage.model
     {
@@ -64,9 +72,7 @@ fn change_story(
 
     play_system::save(stage, cx);
     let left = on_stage(stage, cx);
-    if !left.story.story.is_empty() || !left.story.you.0.is_empty() {
-        stage.shelf.insert(0, left);
-    }
+    stage.shelf.insert(0, left);
 
     stage.file_name = next.file_name;
     stage.character = CharacterBox(writing(next.story.character.0, cx));
@@ -78,6 +84,7 @@ fn change_story(
         padlock: next.story.padlock,
     };
     stage.luck = next.story.luck;
+    stage.cards = card_system::set_out(next.story.cards, cx);
     stage.picture = next.story.picture;
     stage.troubles.clear();
     stage.open_panel = None;
@@ -99,6 +106,7 @@ pub fn on_stage(stage: &Stage, cx: &Context<Stage>) -> ShelvedStory {
             direction: DirectionWords(stage.direction.words.0.read(cx).as_str().to_owned()),
             padlock: stage.direction.padlock,
             luck: stage.luck,
+            cards: card_system::gather(stage, cx),
             picture: stage.picture.clone(),
         },
     }
