@@ -1,14 +1,14 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, Context, ElementId, Entity, FontStyle, FontWeight, HighlightStyle, Rgba,
-    SharedString, Stateful, StyledText, Window, actions, div, linear_color_stop, linear_gradient,
-    prelude::*, px, rgb_to_hsla, rgba,
+    AnyElement, Context, ElementId, Entity, FontStyle, FontWeight, HighlightStyle, ObjectFit, Rgba,
+    SharedString, Stateful, StyledText, Window, actions, div, img, linear_color_stop,
+    linear_gradient, prelude::*, px, rgb_to_hsla, rgba,
 };
 use gpui_ce_elements::editable_text::{EditableTextState, text_area, text_input};
 
 use crate::{
-    model_picker, play_system, shelf_system,
+    model_picker, picture_system, play_system, shelf_system,
     stage::{Luck, Model, ModelCondition, Padlock, Panel, Stage},
     trouble::Trouble,
     turn::{Message, Roll},
@@ -34,6 +34,7 @@ const QUIET: Color = Color(0xf0f0f099);
 const TERRACOTTA: Color = Color(0xe2725bff);
 const POINTED_AT: Color = Color(0xf0f0f01a);
 const SHADOW: Color = Color(0x000000b3);
+const DUSK: Color = Color(0x000000cc);
 const CLEAR: Color = Color(0x00000000);
 
 const ICONS: &str = "Segoe MDL2 Assets";
@@ -89,7 +90,8 @@ impl Render for StageWindow {
             .child(self.model_chip(stage, cx))
             .child(self.panel_chip(stage, Panel::Character, "Character", &stage.character.0, cx))
             .child(self.panel_chip(stage, Panel::Vibe, "Vibe", &stage.vibe.0, cx))
-            .child(self.story_chip(stage, cx));
+            .child(self.shelf_chip(stage, Panel::Pictures, "Picture", cx))
+            .child(self.shelf_chip(stage, Panel::Stories, "Story", cx));
 
         div()
             .key_context("Stage")
@@ -105,6 +107,33 @@ impl Render for StageWindow {
             .text_color(CHARACTER_WORDS.paint())
             .text_size(px(14.0))
             .line_height(px(21.0))
+            .children(stage.picture.as_ref().map(|picture| {
+                img(stage.picture_shelf.path(picture))
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .with_fallback(|| {
+                        div()
+                            .p(px(16.0))
+                            .text_color(TERRACOTTA.paint())
+                            .child("This story's picture could not be opened.")
+                            .into_any_element()
+                    })
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .size_full()
+                    .bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(CLEAR.paint(), 0.0),
+                        linear_color_stop(DUSK.paint(), 1.0),
+                    )),
+            )
             .child(story)
             .child(
                 div()
@@ -112,7 +141,7 @@ impl Render for StageWindow {
                     .flex()
                     .flex_col()
                     .gap(px(12.0))
-                    .children(stage.trouble.as_ref().map(trouble))
+                    .children(stage.troubles.iter().map(trouble))
                     .children(
                         stage
                             .open_panel
@@ -186,6 +215,7 @@ impl StageWindow {
                 icon_button("luck", die(Roll::Five), luck)
                     .font_family(DICE)
                     .text_size(px(20.0))
+                    .h(px(21.0))
                     .on_click(cx.listener(|window, _, _, cx| {
                         window.stage.update(cx, play_system::turn_luck);
                     })),
@@ -236,7 +266,7 @@ impl StageWindow {
         };
 
         chip("model")
-            .max_w(px(328.0))
+            .max_w(px(300.0))
             .child(div().truncate().child(name))
             .children(condition.map(|condition| {
                 div()
@@ -260,7 +290,7 @@ impl StageWindow {
         let words: SharedString = words.read(cx).as_str().trim().replace('\n', " ").into();
 
         chip(name)
-            .w(px(176.0))
+            .w(px(150.0))
             .when(stage.open_panel == Some(panel), |chip| {
                 chip.border_color(TERRACOTTA.paint())
             })
@@ -275,15 +305,22 @@ impl StageWindow {
             }))
     }
 
-    fn story_chip(&self, stage: &Stage, cx: &Context<Self>) -> impl IntoElement + use<> {
-        chip("Story")
-            .when(stage.open_panel == Some(Panel::Stories), |chip| {
+    fn shelf_chip(
+        &self,
+        stage: &Stage,
+        panel: Panel,
+        name: &'static str,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        chip(name)
+            .flex_shrink_0()
+            .when(stage.open_panel == Some(panel), |chip| {
                 chip.border_color(TERRACOTTA.paint())
             })
-            .child(div().font_weight(FontWeight::MEDIUM).child("Story"))
-            .on_click(cx.listener(|stage_window, _, window, cx| {
+            .child(div().font_weight(FontWeight::MEDIUM).child(name))
+            .on_click(cx.listener(move |stage_window, _, window, cx| {
                 stage_window.stage.update(cx, |stage, cx| {
-                    play_system::open_or_close(stage, Panel::Stories, window, cx);
+                    play_system::open_or_close(stage, panel, window, cx);
                 });
             }))
     }
@@ -302,8 +339,62 @@ impl StageWindow {
                 "How the character is, every turn, until you change it",
             )
             .into_any_element(),
+            Panel::Pictures => self.pictures(stage, cx).into_any_element(),
             Panel::Stories => self.shelf(stage, cx).into_any_element(),
         }
+    }
+
+    fn pictures(&self, stage: &Stage, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let add = picture_tile("add a picture")
+            .child(div().text_color(TERRACOTTA.paint()).child("Add a picture"))
+            .on_click(cx.listener(|stage_window, _, _, cx| {
+                stage_window
+                    .stage
+                    .update(cx, |_, cx| picture_system::add_picture(cx));
+            }));
+        let none = picture_tile("no picture")
+            .when(stage.picture.is_none(), |tile| {
+                tile.border_color(TERRACOTTA.paint())
+            })
+            .child("No picture")
+            .on_click(cx.listener(|stage_window, _, _, cx| {
+                stage_window
+                    .stage
+                    .update(cx, |stage, cx| picture_system::hang(stage, None, cx));
+            }));
+        let pictures = stage.picture_shelf.pictures.iter().map(|picture| {
+            let chosen = picture.clone();
+            picture_tile(picture.0.clone())
+                .when(stage.picture.as_ref() == Some(picture), |tile| {
+                    tile.border_color(TERRACOTTA.paint())
+                })
+                .child(
+                    img(stage.picture_shelf.path(picture))
+                        .size_full()
+                        .rounded(px(7.0))
+                        .object_fit(ObjectFit::Cover),
+                )
+                .on_click(cx.listener(move |stage_window, _, _, cx| {
+                    stage_window.stage.update(cx, |stage, cx| {
+                        picture_system::hang(stage, Some(chosen.clone()), cx);
+                    });
+                }))
+        });
+
+        div()
+            .id("pictures")
+            .w(px(768.0))
+            .max_h(px(336.0))
+            .p(px(16.0))
+            .rounded(px(12.0))
+            .bg(CHARACTER_BUBBLE.paint())
+            .overflow_y_scroll()
+            .flex()
+            .flex_wrap()
+            .gap(px(12.0))
+            .child(add)
+            .child(none)
+            .children(pictures)
     }
 
     fn shelf(&self, stage: &Stage, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -353,6 +444,21 @@ impl StageWindow {
             .child(new_story)
             .children(stories)
     }
+}
+
+fn picture_tile(id: impl Into<ElementId>) -> Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .w(px(137.0))
+        .h(px(86.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(POINTED_AT.paint())
+        .overflow_hidden()
+        .cursor_pointer()
 }
 
 fn shelf_row(id: impl Into<ElementId>) -> Stateful<gpui::Div> {

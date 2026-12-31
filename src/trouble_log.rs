@@ -9,7 +9,7 @@ use std::{
 use crate::{stage::Stage, story_file, trouble::Trouble};
 
 pub fn raise(stage: &mut Stage, trouble: Trouble) {
-    stage.trouble = Some(match write(&trouble) {
+    stage.troubles.push(match write(&trouble) {
         Ok(()) => trouble,
         Err(error) => Trouble::NotLogged {
             trouble: Box::new(trouble),

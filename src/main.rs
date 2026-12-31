@@ -1,10 +1,12 @@
 #![windows_subsystem = "windows"]
 
+mod file_picker;
 mod llama_log;
 mod model_error;
 mod model_picker;
 mod model_system;
 mod muse_prompt;
+mod picture_system;
 mod play_system;
 mod shelf_system;
 mod stage;
@@ -16,6 +18,7 @@ mod turn;
 mod window;
 
 use std::{
+    path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
     thread,
 };
@@ -27,6 +30,7 @@ use gpui::{
 use gpui_ce_elements::editable_text::actions::{DEFAULT_INPUT_CONTEXT, default_bindings};
 
 use crate::{
+    picture_system::PictureShelf,
     stage::{CharacterBox, Direction, DirectionBox, Luck, Padlock, Stage, VibeBox, YouBox},
     story_file::{ShelvedStory, StoryFile},
     trouble::{Trouble, WindowSaid},
@@ -93,10 +97,26 @@ fn main() {
                 })
                 .detach();
 
-                let (mut shelf, trouble) = match story_file::open_all() {
-                    Ok((shelf, not_opened)) if not_opened.is_empty() => (shelf, None),
-                    Ok((shelf, not_opened)) => (shelf, Some(Trouble::StoriesNotOpened(not_opened))),
-                    Err(error) => (Vec::new(), Some(Trouble::ShelfNotOpened(error))),
+                let mut troubles = Vec::new();
+                let mut shelf = match story_file::open_all() {
+                    Ok((shelf, not_opened)) => {
+                        troubles.extend(not_opened.into_iter().map(Trouble::StoryNotOpened));
+                        shelf
+                    }
+                    Err(error) => {
+                        troubles.push(Trouble::ShelfNotOpened(error));
+                        Vec::new()
+                    }
+                };
+                let picture_shelf = match picture_system::open_shelf() {
+                    Ok(picture_shelf) => picture_shelf,
+                    Err(error) => {
+                        troubles.push(Trouble::PicturesNotOpened(error));
+                        PictureShelf {
+                            folder: PathBuf::new(),
+                            pictures: Vec::new(),
+                        }
+                    }
                 };
                 let ShelvedStory { file_name, story } = if shelf.is_empty() {
                     ShelvedStory {
@@ -109,6 +129,7 @@ fn main() {
                             direction: DirectionWords(String::new()),
                             padlock: Padlock::Unlocked,
                             luck: Luck::Off,
+                            picture: None,
                         },
                     }
                 } else {
@@ -128,7 +149,9 @@ fn main() {
                         padlock: story.padlock,
                     },
                     luck: story.luck,
-                    trouble: None,
+                    picture: story.picture,
+                    picture_shelf,
+                    troubles: Vec::new(),
                     open_panel: None,
                     story_scroll: ScrollHandle::new(),
                     orders,
@@ -143,7 +166,7 @@ fn main() {
                         trouble_log::raise(&mut stage, Trouble::RememberedModelNotRead(error));
                     }
                 }
-                if let Some(trouble) = trouble {
+                for trouble in troubles {
                     trouble_log::raise(&mut stage, trouble);
                 }
                 stage

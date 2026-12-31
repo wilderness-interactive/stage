@@ -3,28 +3,23 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gpui::{Context, PathPromptOptions};
+use gpui::Context;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    file_picker::{Picked, pick_file},
     model_system::Order,
     play_system,
     stage::{Model, ModelCondition, Stage},
     story_file::folder,
     tokens::Percent,
-    trouble::{FilePickerSaid, Trouble},
+    trouble::Trouble,
     trouble_log,
 };
 
 #[derive(Serialize, Deserialize)]
 struct Remembered {
     model: PathBuf,
-}
-
-enum Picked {
-    Model(PathBuf),
-    Nothing,
-    NotOpened(FilePickerSaid),
 }
 
 pub fn choose_model(stage: &mut Stage, cx: &mut Context<Stage>) {
@@ -37,26 +32,13 @@ pub fn choose_model(stage: &mut Stage, cx: &mut Context<Stage>) {
         return;
     }
 
-    let picker = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: Some("Choose a model".into()),
-    });
+    let picked = pick_file("Choose a model", cx);
     cx.spawn(async move |stage, cx| {
-        let picked = match picker.await {
-            Ok(Ok(Some(paths))) => match paths.into_iter().next() {
-                Some(path) => Picked::Model(path),
-                None => Picked::Nothing,
-            },
-            Ok(Ok(None)) => Picked::Nothing,
-            Ok(Err(error)) => Picked::NotOpened(FilePickerSaid(error.to_string())),
-            Err(error) => Picked::NotOpened(FilePickerSaid(error.to_string())),
-        };
+        let picked = picked.await;
         stage
             .update(cx, |stage, cx| {
                 match picked {
-                    Picked::Model(path) => {
+                    Picked::File(path) => {
                         let remembered = remember(&path);
                         load(stage, path);
                         if let Err(error) = remembered {
@@ -78,7 +60,7 @@ pub fn choose_model(stage: &mut Stage, cx: &mut Context<Stage>) {
 pub fn load(stage: &mut Stage, path: PathBuf) {
     match stage.orders.try_send(Order::LoadModel(path.clone())) {
         Ok(()) => {
-            stage.trouble = None;
+            stage.troubles.clear();
             stage.model = Some(Model {
                 path,
                 condition: ModelCondition::Loading(Percent(0)),

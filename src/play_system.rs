@@ -59,7 +59,7 @@ pub fn take_turn(stage: &mut Stage, cx: &mut Context<Stage>) {
         roll: *roll,
     };
 
-    stage.trouble = None;
+    stage.troubles.clear();
     stage.stop.store(false, Ordering::Relaxed);
     match stage.orders.try_send(Order::TakeTurn(turn)) {
         Ok(()) => {
@@ -116,7 +116,7 @@ pub fn open_or_close(
     let writing = match stage.open_panel {
         Some(Panel::Character) => &stage.character.0,
         Some(Panel::Vibe) => &stage.vibe.0,
-        Some(Panel::Stories) | None => &stage.you.0,
+        Some(Panel::Pictures | Panel::Stories) | None => &stage.you.0,
     };
     window.focus(&writing.focus_handle(cx), cx);
     cx.notify();
@@ -175,7 +175,10 @@ fn write_down(stage: &mut Stage, words: CharacterWords) {
 pub fn save(stage: &mut Stage, cx: &Context<Stage>) {
     let story = shelf_system::on_stage(stage, cx);
     if stage.story_files.try_send(story).is_err()
-        && !matches!(stage.trouble, Some(Trouble::SavingThreadEnded))
+        && !stage
+            .troubles
+            .iter()
+            .any(|trouble| matches!(trouble, Trouble::SavingThreadEnded))
     {
         trouble_log::raise(stage, Trouble::SavingThreadEnded);
     }
@@ -183,7 +186,11 @@ pub fn save(stage: &mut Stage, cx: &Context<Stage>) {
 
 pub fn model_thread_ended(stage: &mut Stage) {
     set_condition(stage, ModelCondition::Failed);
-    if !matches!(stage.trouble, Some(Trouble::Model(_))) {
+    if !stage
+        .troubles
+        .iter()
+        .any(|trouble| matches!(trouble, Trouble::Model(_) | Trouble::ModelThreadEnded))
+    {
         trouble_log::raise(stage, Trouble::ModelThreadEnded);
     }
 }

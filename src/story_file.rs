@@ -10,6 +10,7 @@ use async_channel::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    picture_system::PictureFileName,
     stage::{Luck, Padlock},
     trouble::StoryNotOpened,
     turn::{Character, DirectionWords, Message, Vibe, YourWords},
@@ -33,6 +34,8 @@ pub struct StoryFile {
     pub padlock: Padlock,
     #[serde(default)]
     pub luck: Luck,
+    #[serde(default)]
+    pub picture: Option<PictureFileName>,
 }
 
 pub fn run(stories: Receiver<ShelvedStory>, troubles: Sender<io::Error>) {

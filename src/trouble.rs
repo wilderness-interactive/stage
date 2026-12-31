@@ -10,8 +10,13 @@ pub enum Trouble {
     ModelNotRemembered(io::Error),
     RememberedModelNotRead(io::Error),
     ShelfNotOpened(io::Error),
-    StoriesNotOpened(Vec<StoryNotOpened>),
+    PicturesNotOpened(io::Error),
+    StoryNotOpened(StoryNotOpened),
     StoryNotSaved(io::Error),
+    PictureNotAdded {
+        path: PathBuf,
+        error: io::Error,
+    },
     SavingThreadEnded,
     WindowNotOpened(WindowSaid),
     NotLogged {
@@ -57,11 +62,12 @@ impl fmt::Display for Trouble {
             Trouble::ShelfNotOpened(error) => {
                 write!(f, "The saved stories could not be found: {error}")
             }
-            Trouble::StoriesNotOpened(stories) => {
-                for story in stories {
-                    writeln!(f, "{story}")?;
-                }
-                Ok(())
+            Trouble::PicturesNotOpened(error) => {
+                write!(f, "The pictures could not be found: {error}")
+            }
+            Trouble::StoryNotOpened(story) => write!(f, "{story}"),
+            Trouble::PictureNotAdded { path, error } => {
+                write!(f, "{} could not be added: {error}", path.display())
             }
             Trouble::StoryNotSaved(error) => write!(f, "The story was not saved: {error}"),
             Trouble::SavingThreadEnded => f.write_str(
@@ -83,7 +89,7 @@ impl fmt::Display for StoryNotOpened {
             }
             StoryNotOpened::SetAside { error, kept } => write!(
                 f,
-                "A story did not open: {error}. It is kept at {}",
+                "A story did not open: {error}. It is kept at {}.",
                 kept.display()
             ),
         }

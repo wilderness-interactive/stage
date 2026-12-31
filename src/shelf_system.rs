@@ -24,6 +24,7 @@ pub fn start_new_story(stage: &mut Stage, window: &mut Window, cx: &mut Context<
             direction: DirectionWords(String::new()),
             padlock: Padlock::Unlocked,
             luck: stage.luck,
+            picture: stage.picture.clone(),
         },
     };
     change_story(stage, new, window, cx);
@@ -77,7 +78,8 @@ fn change_story(
         padlock: next.story.padlock,
     };
     stage.luck = next.story.luck;
-    stage.trouble = None;
+    stage.picture = next.story.picture;
+    stage.troubles.clear();
     stage.open_panel = None;
     play_system::save(stage, cx);
 
@@ -97,6 +99,7 @@ pub fn on_stage(stage: &Stage, cx: &Context<Stage>) -> ShelvedStory {
             direction: DirectionWords(stage.direction.words.0.read(cx).as_str().to_owned()),
             padlock: stage.direction.padlock,
             luck: stage.luck,
+            picture: stage.picture.clone(),
         },
     }
 }

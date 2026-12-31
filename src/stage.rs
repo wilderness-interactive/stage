@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     model_system::Order,
+    picture_system::{PictureFileName, PictureShelf},
     story_file::{ShelvedStory, StoryFileName},
     tokens::Percent,
     trouble::Trouble,
@@ -26,7 +27,9 @@ pub struct Stage {
     pub you: YouBox,
     pub direction: Direction,
     pub luck: Luck,
-    pub trouble: Option<Trouble>,
+    pub picture: Option<PictureFileName>,
+    pub picture_shelf: PictureShelf,
+    pub troubles: Vec<Trouble>,
     pub open_panel: Option<Panel>,
     pub story_scroll: ScrollHandle,
     pub orders: Sender<Order>,
@@ -77,5 +80,6 @@ pub enum Luck {
 pub enum Panel {
     Character,
     Vibe,
+    Pictures,
     Stories,
 }
