@@ -38,7 +38,7 @@ Each turn is put together in this order:
 4. The vibe, as its own system message.
 5. The direction, if there is one, as its own system message.
 6. How the dice fell, if they are switched on, as its own system message.
-7. A reminder to leave the player's own words to the player.
+7. The last word. Only other people speak in the reply, and nobody gives the player what he wants just because he asked for it. If the dice were rolled, they decide how it turns out. If not, the character does.
 8. The start of the character's reply, left open for the model to carry on.
 
 Everything after the story is put in fresh every turn and never saved into the story. When the vibe changes, the old one is gone completely.

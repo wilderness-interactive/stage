@@ -23,7 +23,9 @@ Use the appropriate recipient for each message:
 
 # Valid recipients: "self", "commentary", "user"."##;
 
-const THE_USER_SPEAKS_FOR_THEMSELVES: &str = "In this reply, only other people speak. Write what happens around the user's person, and what the others do and say. Every line in quotation marks belongs to somebody other than the user's person. Stop where the user would answer.";
+const WHEN_THE_CHARACTER_DECIDES: &str = "In this reply, only other people speak, and the story moves one small step. Nobody gives the user's person what they want just because they asked for it. Unless a stage direction above settles it, they decide as that person really would, feeling the way they feel now: somebody wary asks who this is and what they are after, or says no, long before they say yes, and somebody glad of them is glad. Every line in quotation marks belongs to somebody other than the user's person. Stop where the user would answer.";
+
+const WHEN_THE_DICE_DECIDE: &str = "In this reply, only other people speak. If the user's person tried something that could go either way, show it turning out the way it is settled above, now, in this reply. If they only asked for something, nobody gives it to them just because they asked: they decide as that person really would, feeling the way they feel now. Every line in quotation marks belongs to somebody other than the user's person. Stop where the user would answer.";
 
 pub struct Heading(pub String);
 
@@ -98,10 +100,11 @@ pub fn write_after_the_story(vocab: &LlamaVocab, turn: &Turn) -> Vec<LlamaToken>
     if let Some(direction) = &turn.direction {
         write_message(vocab, &mut prompt, Role::System, &direction.0);
     }
-    if let Some(Message::You {
-        roll: Some(roll), ..
-    }) = turn.telling.messages.last()
-    {
+    let rolled = match turn.telling.messages.last() {
+        Some(Message::You { roll, .. }) => *roll,
+        Some(Message::Character { .. }) | None => None,
+    };
+    let last_word = if let Some(roll) = rolled {
         let outcome = match roll {
             Roll::One => {
                 "goes badly wrong: they do not get what they were after, and they are worse off than before"
@@ -120,13 +123,11 @@ pub fn write_after_the_story(vocab: &LlamaVocab, turn: &Turn) -> Vec<LlamaToken>
             "If the user's person tries something this turn that could go either way, it {outcome}. That is settled. Show it happening this turn. If they are only talking, or doing something anybody could do, play it as it would really go. Never mention luck."
         );
         write_message(vocab, &mut prompt, Role::System, &luck);
-    }
-    write_message(
-        vocab,
-        &mut prompt,
-        Role::System,
-        THE_USER_SPEAKS_FOR_THEMSELVES,
-    );
+        WHEN_THE_DICE_DECIDE
+    } else {
+        WHEN_THE_CHARACTER_DECIDES
+    };
+    write_message(vocab, &mut prompt, Role::System, last_word);
     prompt.extend(vocab.tokenize(b"<|start|>assistant", false, true));
 
     prompt
