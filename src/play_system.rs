@@ -1,4 +1,8 @@
-use std::hash::{BuildHasher, Hasher, RandomState};
+use std::{
+    hash::{BuildHasher, Hasher, RandomState},
+    sync::mpsc::{self, RecvTimeoutError},
+    time::Duration,
+};
 
 use gpui::{Context, Entity, Focusable, Window, px};
 use gpui_ce_elements::editable_text::EditableTextState;
@@ -14,6 +18,8 @@ use crate::{
     trouble_log,
     turn::{CharacterWords, DirectionWords, Memory, Message, Roll, Telling, Turn, Vibe, YourWords},
 };
+
+const LONGEST_WAIT_FOR_A_SAVE: Duration = Duration::from_secs(10);
 
 const DICE: [Roll; 6] = [
     Roll::One,
@@ -43,7 +49,17 @@ pub fn take_turn(stage: &mut Stage, cx: &mut Context<Stage>) {
         })
         | None => {
             trouble_log::clear_what_has_passed(stage);
-            trouble_log::raise(stage, Trouble::Turn(TurnError::NoModelLoaded));
+            let already_said_why = stage.troubles.iter().any(|trouble| {
+                matches!(
+                    trouble,
+                    Trouble::Model(_)
+                        | Trouble::ModelThreadEnded
+                        | Trouble::RememberedModelNotRead(_)
+                )
+            });
+            if !already_said_why {
+                trouble_log::raise(stage, Trouble::Turn(TurnError::NoModelLoaded));
+            }
             cx.notify();
             return;
         }
@@ -267,20 +283,28 @@ pub fn hear_the_model(stage: &mut Stage, news: News, cx: &mut Context<Stage>) {
                     trouble_log::raise(stage, Trouble::CardNotUnderstood(card));
                 }
             }
-            finish(stage);
+            finish_remembering(stage);
         }
-        News::StoppedRemembering => finish(stage),
+        News::StoppedRemembering => finish_remembering(stage),
         News::TurnFailed(error) => {
-            give_back_direction(stage, cx);
-            finish(stage);
-            if let TurnError::StoryIsFull { .. } = error {
-                give_back_your_words(stage, cx);
+            if let Some(Model {
+                condition: ModelCondition::Replying { .. },
+                ..
+            }) = stage.model
+            {
+                give_back_direction(stage, cx);
+                if let TurnError::StoryIsFull { .. } = error {
+                    give_back_your_words(stage, cx);
+                }
+                trouble_log::raise(stage, Trouble::Turn(error));
+                save(stage, cx);
+            } else {
+                trouble_log::note(stage, &Trouble::Turn(error)); // that story has been left
             }
-            trouble_log::raise(stage, Trouble::Turn(error));
-            save(stage, cx);
+            finish(stage);
         }
         News::RememberingFailed(error) => {
-            finish(stage);
+            finish_remembering(stage);
             trouble_log::raise(stage, Trouble::Remembering(error));
         }
     }
@@ -289,13 +313,27 @@ pub fn hear_the_model(stage: &mut Stage, news: News, cx: &mut Context<Stage>) {
 
 pub fn hear_the_saving(stage: &mut Stage, news: SavingNews, cx: &mut Context<Stage>) {
     match news {
-        SavingNews::Saved => stage.troubles.retain(|trouble| {
-            !matches!(
-                trouble,
-                Trouble::StoryNotSaved(_) | Trouble::ClosingLosesWriting(_)
-            )
-        }),
-        SavingNews::NotSaved(error) => trouble_log::raise(stage, Trouble::StoryNotSaved(error)),
+        SavingNews::Saved => {
+            let would_not_close = stage
+                .troubles
+                .iter()
+                .any(|trouble| matches!(trouble, Trouble::ClosingLosesWriting(_)));
+            stage.troubles.retain(|trouble| {
+                !matches!(
+                    trouble,
+                    Trouble::StoriesNotSaved(_) | Trouble::ClosingLosesWriting(_)
+                )
+            });
+            if would_not_close {
+                trouble_log::raise(stage, Trouble::SavedAfterAll);
+            }
+        }
+        SavingNews::NotSaved(unsaved) => {
+            stage
+                .troubles
+                .retain(|trouble| !matches!(trouble, Trouble::StoriesNotSaved(_)));
+            trouble_log::raise(stage, Trouble::StoriesNotSaved(unsaved));
+        }
     }
     cx.notify();
 }
@@ -314,6 +352,16 @@ fn finish(stage: &mut Stage) {
         | ModelCondition::LeavingStory => model.condition = ModelCondition::Ready,
         ModelCondition::Loading(_) | ModelCondition::Ready | ModelCondition::Failed => {}
     }
+}
+
+fn finish_remembering(stage: &mut Stage) {
+    finish(stage);
+    stage.troubles.retain(|trouble| {
+        !matches!(
+            trouble,
+            Trouble::StillRemembering | Trouble::ClosingStopsRemembering
+        )
+    });
 }
 
 fn set_condition(stage: &mut Stage, condition: ModelCondition) {
@@ -346,45 +394,48 @@ pub fn save(stage: &mut Stage, cx: &Context<Stage>) {
 }
 
 pub fn close(stage: &mut Stage, cx: &mut Context<Stage>) -> Closing {
-    let was_asked = stage.troubles.iter().any(|trouble| {
-        matches!(
-            trouble,
-            Trouble::ClosingLosesWriting(_) | Trouble::ClosingStopsRemembering
-        )
-    });
-    if was_asked {
-        return Closing::Now;
-    }
-
-    let (answer, saved) = async_channel::bounded(1);
-    let order = SavingOrder {
-        story: shelf_system::take_off_stage(stage, cx),
-        answer: Some(answer),
-    };
-    let not_saved = match stage.story_files.try_send(order) {
-        Ok(()) => match saved.recv_blocking() {
-            Ok(Ok(())) => None,
-            Ok(Err(error)) => Some(NotSaved::Because(error)),
-            Err(_) => Some(NotSaved::SavingThreadEnded),
-        },
-        Err(_) => Some(NotSaved::SavingThreadEnded),
-    };
-    if let Some(not_saved) = not_saved {
+    let asked_about_writing = stage
+        .troubles
+        .iter()
+        .any(|trouble| matches!(trouble, Trouble::ClosingLosesWriting(_)));
+    if !asked_about_writing && let Err(not_saved) = save_and_wait(stage, cx) {
         trouble_log::raise(stage, Trouble::ClosingLosesWriting(not_saved));
         cx.notify();
         return Closing::NotYet;
     }
 
+    let asked_about_remembering = stage
+        .troubles
+        .iter()
+        .any(|trouble| matches!(trouble, Trouble::ClosingStopsRemembering));
     if let Some(Model {
         condition: ModelCondition::Remembering,
         ..
     }) = stage.model
+        && !asked_about_remembering
     {
         trouble_log::raise(stage, Trouble::ClosingStopsRemembering);
         cx.notify();
         return Closing::NotYet;
     }
     Closing::Now
+}
+
+fn save_and_wait(stage: &Stage, cx: &Context<Stage>) -> Result<(), NotSaved> {
+    let (answer, saved) = mpsc::channel();
+    let order = SavingOrder {
+        story: shelf_system::take_off_stage(stage, cx),
+        answer: Some(answer),
+    };
+    stage
+        .story_files
+        .try_send(order)
+        .map_err(|_| NotSaved::SavingThreadEnded)?;
+    match saved.recv_timeout(LONGEST_WAIT_FOR_A_SAVE) {
+        Ok(saved) => saved.map_err(NotSaved::Stories),
+        Err(RecvTimeoutError::Timeout) => Err(NotSaved::TookTooLong),
+        Err(RecvTimeoutError::Disconnected) => Err(NotSaved::SavingThreadEnded),
+    }
 }
 
 pub fn saving_thread_ended(stage: &mut Stage) {

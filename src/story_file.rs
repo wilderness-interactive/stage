@@ -3,6 +3,7 @@ use std::{
     fs,
     hash::{BuildHasher, Hasher, RandomState},
     path::Path,
+    sync::mpsc,
     thread,
     time::{Duration, SystemTime},
 };
@@ -50,20 +51,29 @@ pub struct Story {
 
 pub struct SavingOrder {
     pub story: ShelvedStory,
-    pub answer: Option<Sender<Result<(), FileError>>>,
+    pub answer: Option<mpsc::Sender<Result<(), Vec<UnsavedStory>>>>,
 }
 
 pub enum SavingNews {
     Saved,
-    NotSaved(FileError),
+    NotSaved(Vec<UnsavedStory>),
 }
+
+pub struct UnsavedStory {
+    pub beginning: CharacterBeginning,
+    pub error: FileError,
+}
+
+pub struct CharacterBeginning(pub String); // enough of the character to know the story by
+
+const LETTERS_IN_A_BEGINNING: usize = 40;
 
 pub fn run(orders: Receiver<SavingOrder>, news: Sender<SavingNews>) {
     while let Ok(order) = orders.recv_blocking() {
         let mut waiting = vec![order.story];
         let mut answer = order.answer;
-        let mut tried_before = false;
-        let mut told = false;
+        let mut failed_last_time = Vec::new();
+        let mut told_about = Vec::new();
         loop {
             while let Ok(newer) = orders.try_recv() {
                 waiting.retain(|story| story.file_name != newer.story.file_name);
@@ -71,41 +81,56 @@ pub fn run(orders: Receiver<SavingOrder>, news: Sender<SavingNews>) {
                 answer = newer.answer.or(answer);
             }
 
-            let mut failed = None;
+            let mut unsaved = Vec::new();
             waiting.retain(|story| match save(story) {
                 Ok(()) => false,
                 Err(error) => {
-                    failed = Some(error);
+                    let beginning = beginning_of(&story.story.character);
+                    unsaved.push(UnsavedStory { beginning, error });
                     true
                 }
             });
 
-            let Some(error) = failed else {
+            if unsaved.is_empty() {
                 if let Some(answer) = answer {
-                    answer.send_blocking(Ok(())).ok(); // the window is closing
+                    answer.send(Ok(())).ok(); // the window has stopped waiting
                 }
-                if told && news.send_blocking(SavingNews::Saved).is_err() {
+                if !failed_last_time.is_empty() && news.send_blocking(SavingNews::Saved).is_err() {
                     return;
                 }
                 break;
-            };
+            }
+
             if orders.is_closed() {
-                trouble_log::write(&Trouble::StoryNotSaved(error)).ok(); // nobody is left to tell
+                trouble_log::write(&Trouble::ClosedWithoutSaving(unsaved)).ok(); // nobody is left to tell
                 return;
             }
+            let failed: Vec<_> = waiting
+                .iter()
+                .map(|story| story.file_name.clone())
+                .collect();
             if let Some(answer) = answer.take() {
-                answer.send_blocking(Err(error)).ok(); // the window is closing
-                told = true;
-            } else if tried_before && !told {
-                if news.send_blocking(SavingNews::NotSaved(error)).is_err() {
+                answer.send(Err(unsaved)).ok(); // the window has stopped waiting
+            } else if failed == failed_last_time && failed != told_about {
+                if news.send_blocking(SavingNews::NotSaved(unsaved)).is_err() {
                     return;
                 }
-                told = true;
+                told_about.clone_from(&failed);
             }
-            tried_before = true;
+            failed_last_time = failed;
             thread::sleep(BEFORE_TRYING_AGAIN);
         }
     }
+}
+
+fn beginning_of(character: &Character) -> CharacterBeginning {
+    let character = character.0.trim().replace('\n', " ");
+    let beginning: String = character.chars().take(LETTERS_IN_A_BEGINNING).collect();
+    CharacterBeginning(if beginning.len() < character.len() {
+        format!("{beginning}...")
+    } else {
+        beginning
+    })
 }
 
 pub fn new_file_name() -> StoryFileName {

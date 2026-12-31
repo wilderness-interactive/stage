@@ -26,7 +26,7 @@ Morwenna, who keeps a lighthouse on her own. In other apps, Jake says one thing 
 
 **The picture.** One behind each story, as Moescape has it. A picture that is added is copied into Stage's own folder.
 
-**The shelf.** The Story button opens it. Copy this story puts the whole of the open one on the clipboard. Every story has its own file, and Stage opens on the one played last. Only one Stage can be open at a time, so two windows never write over the same story. A new story starts with the character, the vibe, the world and the picture that were there, so people remember the player from one story to the next.
+**The shelf.** The Story button opens it. Copy this story puts everything that was said in the open one on the clipboard. Every story has its own file, and Stage opens on the one played last. Only one Stage can be open at a time, so two windows never write over the same story. A new story starts with the character, the vibe, the world and the picture that were there, so people remember the player from one story to the next.
 
 ## How it reaches the model
 

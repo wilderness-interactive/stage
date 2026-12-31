@@ -6,6 +6,7 @@ use crate::{
     card::CardNotUnderstood,
     files::FileError,
     model_error::{ModelError, RememberingError, TurnError},
+    story_file::UnsavedStory,
     trouble_log::LOG,
 };
 
@@ -23,9 +24,11 @@ pub enum Trouble {
     RememberedModelNotRead(RememberedModelError),
     ShelfNotOpened(FileError),
     StoryNotOpened(StoryNotOpened),
-    StoryNotSaved(FileError),
+    StoriesNotSaved(Vec<UnsavedStory>),
     SavingThreadEnded,
     ClosingLosesWriting(NotSaved),
+    SavedAfterAll,
+    ClosedWithoutSaving(Vec<UnsavedStory>),
     ClosingStopsRemembering,
     PicturesNotOpened(FileError),
     PictureNotAdded(PictureNotAdded),
@@ -35,7 +38,8 @@ pub enum Trouble {
 }
 
 pub enum NotSaved {
-    Because(FileError),
+    Stories(Vec<UnsavedStory>),
+    TookTooLong,
     SavingThreadEnded,
 }
 
@@ -75,26 +79,28 @@ pub struct PictureSaid(pub String);
 
 pub fn is_still_true(trouble: &Trouble) -> bool {
     match trouble {
-        Trouble::ModelThreadEnded
-        | Trouble::StoryNotSaved(_)
+        Trouble::Model(_)
+        | Trouble::ModelThreadEnded
+        | Trouble::RememberedModelNotRead(_)
+        | Trouble::LlamaLogNotStarted(_)
+        | Trouble::ShelfNotOpened(_)
+        | Trouble::PicturesNotOpened(_)
+        | Trouble::StoriesNotSaved(_)
         | Trouble::SavingThreadEnded
         | Trouble::NotLocked(_)
         | Trouble::LogNotWritten(_) => true,
-        Trouble::Model(_)
-        | Trouble::Turn(_)
+        Trouble::Turn(_)
         | Trouble::Remembering(_)
         | Trouble::CardNotUnderstood(_)
         | Trouble::StillRemembering
         | Trouble::NothingSaidYet
-        | Trouble::LlamaLogNotStarted(_)
         | Trouble::FilePickerNotOpened(_)
         | Trouble::ModelNotRemembered(_)
-        | Trouble::RememberedModelNotRead(_)
-        | Trouble::ShelfNotOpened(_)
         | Trouble::StoryNotOpened(_)
         | Trouble::ClosingLosesWriting(_)
+        | Trouble::SavedAfterAll
+        | Trouble::ClosedWithoutSaving(_)
         | Trouble::ClosingStopsRemembering
-        | Trouble::PicturesNotOpened(_)
         | Trouble::PictureNotAdded(_)
         | Trouble::WindowNotOpened(_) => false,
     }
@@ -143,21 +149,32 @@ impl fmt::Display for Trouble {
             ),
             Trouble::ShelfNotOpened(error) => write!(f, "The shelf did not open. {error}"),
             Trouble::StoryNotOpened(error) => write!(f, "{error}"),
-            Trouble::StoryNotSaved(error) => {
-                write!(f, "The story is not saved yet, and Stage keeps trying. {error}")
+            Trouble::StoriesNotSaved(unsaved) => {
+                f.write_str("Stage keeps trying to save.")?;
+                write_unsaved(f, unsaved)
             }
             Trouble::SavingThreadEnded => write!(
                 f,
-                "Stage has stopped saving. Press Story, then Copy this story, and keep it somewhere else. Then close Stage and open it again. The reason is in {LOG}."
+                "Stage has stopped saving. To keep what was said, press Story, then Copy this story, and put it somewhere else. Anything in a box or on a card can be copied from there. Then close Stage and open it again. The reason is in {LOG}."
             ),
             Trouble::ClosingLosesWriting(not_saved) => {
                 f.write_str(
-                    "This story is not saved, so closing Stage now would lose what you wrote last. To keep it, press Story, then Copy this story. To close anyway, close Stage again.",
+                    "Closing Stage now would lose what was written last. To keep what was said, press Story, then Copy this story. Anything in a box or on a card can be copied from there. To close anyway, close Stage again.",
                 )?;
                 match not_saved {
-                    NotSaved::Because(error) => write!(f, " {error}"),
-                    NotSaved::SavingThreadEnded => write!(f, " The reason is in {LOG}."),
+                    NotSaved::Stories(unsaved) => write_unsaved(f, unsaved),
+                    NotSaved::TookTooLong => f.write_str(" Saving is taking a very long time."),
+                    NotSaved::SavingThreadEnded => {
+                        write!(f, " Stage has stopped saving, and the reason is in {LOG}.")
+                    }
                 }
+            }
+            Trouble::SavedAfterAll => {
+                f.write_str("Everything is saved now, so Stage can be closed.")
+            }
+            Trouble::ClosedWithoutSaving(unsaved) => {
+                f.write_str("Stage closed without saving.")?;
+                write_unsaved(f, unsaved)
             }
             Trouble::ClosingStopsRemembering => f.write_str(
                 "The model is still writing down what everybody knows. Wait until it has finished, or close Stage again to close without it.",
@@ -187,6 +204,17 @@ impl fmt::Display for Trouble {
             }
         }
     }
+}
+
+fn write_unsaved(f: &mut fmt::Formatter<'_>, unsaved: &[UnsavedStory]) -> fmt::Result {
+    for story in unsaved {
+        write!(
+            f,
+            " Not saved: the story that begins \"{}\". {}.",
+            story.beginning.0, story.error
+        )?;
+    }
+    Ok(())
 }
 
 impl fmt::Display for StoryNotOpened {

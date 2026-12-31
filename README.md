@@ -26,7 +26,7 @@ Stage runs a language model on your own computer and gives it one character, or 
 
 **A picture behind each story.** Any one you like.
 
-**The shelf.** Every story is kept in its own file on your computer, and saved as you type. **Copy this story** puts the whole of one on your clipboard, to keep or to send to somebody.
+**The shelf.** Every story is kept in its own file on your computer, and saved as you type. **Copy this story** puts everything that was said on your clipboard, to keep or to send to somebody.
 
 It's more like directing your own movie while playing.
 

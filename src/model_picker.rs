@@ -60,6 +60,12 @@ pub fn load(stage: &mut Stage, path: ModelPath, cx: &mut Context<Stage>) {
     match stage.orders.try_send(order) {
         Ok(()) => {
             trouble_log::clear_what_has_passed(stage);
+            stage.troubles.retain(|trouble| {
+                !matches!(
+                    trouble,
+                    Trouble::Model(_) | Trouble::RememberedModelNotRead(_)
+                )
+            });
             stage.model = Some(Model {
                 load,
                 path,

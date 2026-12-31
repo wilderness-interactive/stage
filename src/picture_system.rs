@@ -33,7 +33,7 @@ pub fn open_shelf() -> Result<PictureShelf, FileError> {
     let folder = files::folder_in_stage(StageFolder::Pictures)?;
     let mut pictures: Vec<_> = files::files_in(&folder)?
         .iter()
-        .filter(|path| kind_of_picture(path).is_some())
+        .filter(|path| is_named_as_a_picture(path))
         .filter_map(|path| path.file_name())
         .map(|name| PictureFileName(name.to_string_lossy().into_owned()))
         .collect();
@@ -90,10 +90,10 @@ fn copy_onto_shelf(
     from: &Path,
     cx: &Context<Stage>,
 ) -> Result<PictureFileName, PictureNotAdded> {
-    let Some(kind) = kind_of_picture(from) else {
+    let bytes = files::read(from).map_err(PictureNotAdded::NotCopied)?;
+    let Some((kind, extension)) = kind_of_picture(&bytes) else {
         return Err(PictureNotAdded::NotAKindStageShows(from.to_owned()));
     };
-    let bytes = files::read(from).map_err(PictureNotAdded::NotCopied)?;
     let picture = Image::from_bytes(kind, bytes);
     picture.to_image_data(cx.svg_renderer()).map_err(|error| {
         PictureNotAdded::NotReadAsAPicture {
@@ -108,18 +108,42 @@ fn copy_onto_shelf(
     let name = PictureFileName(format!(
         "{:016x}.{}",
         RandomState::new().build_hasher().finish(),
-        from.extension().unwrap_or_default().display()
+        extension.0
     ));
     put_on_shelf(shelf, name, &picture.bytes).map_err(PictureNotAdded::NotCopied)
 }
 
-fn kind_of_picture(path: &Path) -> Option<ImageFormat> {
-    match path.extension()?.to_str()?.to_lowercase().as_str() {
-        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
-        "png" => Some(ImageFormat::Png),
-        "webp" => Some(ImageFormat::Webp),
-        "gif" => Some(ImageFormat::Gif),
-        "bmp" => Some(ImageFormat::Bmp),
+struct Extension(&'static str);
+
+fn kind_of_picture(bytes: &[u8]) -> Option<(ImageFormat, Extension)> {
+    match bytes {
+        [0xFF, 0xD8, 0xFF, ..] => Some((ImageFormat::Jpeg, Extension("jpg"))),
+        [0x89, b'P', b'N', b'G', ..] => Some((ImageFormat::Png, Extension("png"))),
+        [b'G', b'I', b'F', b'8', ..] => Some((ImageFormat::Gif, Extension("gif"))),
+        [b'B', b'M', ..] => Some((ImageFormat::Bmp, Extension("bmp"))),
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => Some((ImageFormat::Webp, Extension("webp"))),
         _ => None,
     }
+}
+
+fn is_named_as_a_picture(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        ["jpg", "jpeg", "png", "gif", "bmp", "webp"]
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+    })
 }

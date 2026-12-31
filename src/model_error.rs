@@ -121,7 +121,7 @@ impl fmt::Display for TurnError {
             TurnError::SaidNothing => f.write_str(
                 "The model finished its turn without saying anything. Send again to let it try once more.",
             ),
-            TurnError::Stumbled(stumble) => write!(f, "{stumble} Anything it had said is kept. Send again, or say something else, to go on."),
+            TurnError::Stumbled(stumble) => write!(f, "{stumble} If it had not said anything yet, send again. If it had, that is kept, and you can say something to go on."),
         }
     }
 }

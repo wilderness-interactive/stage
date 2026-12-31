@@ -23,7 +23,7 @@ Use the appropriate recipient for each message:
 
 # Valid recipients: "self", "commentary", "user"."##;
 
-const THE_USER_SPEAKS_FOR_THEMSELVES: &str = "In this reply, only other people speak. Go straight to what comes of what the user's person just said and did, and show it through to how it turns out. Every line in quotation marks belongs to somebody other than the user's person. Stop where the user would answer.";
+const THE_USER_SPEAKS_FOR_THEMSELVES: &str = "In this reply, only other people speak. Write what happens around the user's person, and what the others do and say. Every line in quotation marks belongs to somebody other than the user's person. Stop where the user would answer.";
 
 pub struct Heading(pub String);
 

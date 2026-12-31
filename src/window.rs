@@ -71,7 +71,8 @@ impl Render for AlreadyOpenWindow {
             .bg(BACKGROUND.paint())
             .text_color(CHARACTER_WORDS.paint())
             .text_size(px(14.0))
-            .child("Stage is already open, in its other window.")
+            .px(px(24.0))
+            .child("Stage is already open in another window. If it has only just closed, wait a moment and open it again.")
     }
 }
 

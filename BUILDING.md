@@ -13,6 +13,7 @@
 - Its thoughts come under `to=self`, end with `<|eom|>`, and are never shown or saved. The character's words come under `to=user`, and end with `<|eot|>`.
 - llama.cpp does not count `<|start|>` and `<|message|>` as control tokens, so Stage goes by their text.
 - Some copies name their tokenizer `inkling2`, which `llama-cpp-2` 0.1.161 does not know. It is `llama4`'s word pattern, so Stage loads those copies as `llama4`. Ordinary English words come out the same. Some words in Hindi, Thai, Khmer and Arabic may not.
+- It used to speak for the player, in 8 of 30 replies. The last thing it reads before it answers now begins "In this reply, only other people speak", and it did so in none of 30.
 - Samplers from its model card: temperature 1.0, top-p 0.95, top-k 64, min-p 0.
 - Set `swa_full` to false, so its sliding window saves memory.
 

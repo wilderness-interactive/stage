@@ -11,14 +11,16 @@ pub const LOG: &str = "stage.log";
 const SECONDS_IN_A_DAY: u64 = 86_400;
 
 pub fn raise(stage: &mut Stage, trouble: Trouble) {
-    let written = write(&trouble);
+    note(stage, &trouble);
     stage.troubles.push(trouble);
-    if let Err(error) = written
-        && !stage
-            .troubles
-            .iter()
-            .any(|trouble| matches!(trouble, Trouble::LogNotWritten(_)))
-    {
+}
+
+pub fn note(stage: &mut Stage, trouble: &Trouble) {
+    let written = write(trouble);
+    stage
+        .troubles
+        .retain(|trouble| !matches!(trouble, Trouble::LogNotWritten(_)));
+    if let Err(error) = written {
         stage.troubles.push(Trouble::LogNotWritten(error));
     }
 }
@@ -50,17 +52,24 @@ fn now() -> String {
     let Date { year, month, day } = date(seconds / SECONDS_IN_A_DAY);
     let time = seconds % SECONDS_IN_A_DAY;
     format!(
-        "[{year}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC]",
+        "[{}-{:02}-{:02} {:02}:{:02}:{:02} UTC]",
+        year.0,
+        month.0,
+        day.0,
         time / 3_600,
         time / 60 % 60,
         time % 60
     )
 }
 
+struct Year(u64);
+struct Month(u64);
+struct Day(u64);
+
 struct Date {
-    year: u64,
-    month: u64,
-    day: u64,
+    year: Year,
+    month: Month,
+    day: Day,
 }
 
 fn date(mut days: u64) -> Date {
@@ -75,9 +84,9 @@ fn date(mut days: u64) -> Date {
         month += 1;
     }
     Date {
-        year,
-        month,
-        day: days + 1,
+        year: Year(year),
+        month: Month(month),
+        day: Day(days + 1),
     }
 }
 
