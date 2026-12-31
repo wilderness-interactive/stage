@@ -5,16 +5,14 @@ use gpui_ce_elements::editable_text::EditableTextState;
 
 use crate::{
     card_system,
+    model_error::TurnError,
     model_system::{News, Order},
     shelf_system,
-    stage::{Luck, Model, ModelCondition, Padlock, Panel, Stage},
-    story_file::SavingNews,
-    trouble::Trouble,
+    stage::{LoadId, Luck, Model, ModelCondition, Padlock, Panel, Stage},
+    story_file::{SavingNews, SavingOrder},
+    trouble::{NotSaved, Trouble},
     trouble_log,
-    turn::{
-        CharacterWords, DirectionWords, Memory, Message, Roll, SystemPrompt, Telling, Turn, Vibe,
-        YourWords,
-    },
+    turn::{CharacterWords, DirectionWords, Memory, Message, Roll, Telling, Turn, Vibe, YourWords},
 };
 
 const DICE: [Roll; 6] = [
@@ -26,15 +24,41 @@ const DICE: [Roll; 6] = [
     Roll::Six,
 ];
 
-pub fn take_turn(stage: &mut Stage, cx: &mut Context<Stage>) {
-    let Some(Model {
-        condition: ModelCondition::Ready,
-        ..
-    }) = stage.model
-    else {
-        return;
-    };
+pub struct StillRemembering;
 
+pub enum Closing {
+    Now,
+    NotYet,
+}
+
+pub fn take_turn(stage: &mut Stage, cx: &mut Context<Stage>) {
+    match &stage.model {
+        Some(Model {
+            condition: ModelCondition::Ready,
+            ..
+        }) => {}
+        Some(Model {
+            condition: ModelCondition::Failed,
+            ..
+        })
+        | None => {
+            trouble_log::clear_what_has_passed(stage);
+            trouble_log::raise(stage, Trouble::Turn(TurnError::NoModelLoaded));
+            cx.notify();
+            return;
+        }
+        Some(Model {
+            condition:
+                ModelCondition::Loading(_)
+                | ModelCondition::Replying { .. }
+                | ModelCondition::Remembering
+                | ModelCondition::LeavingStory,
+            ..
+        }) => return,
+    }
+
+    trouble_log::clear_what_has_passed(stage);
+    let direction = written(&stage.story.direction.words.0, cx).map(DirectionWords);
     if let Some(words) = written(&stage.story.you.0, cx) {
         stage.story.messages.push(Message::You {
             words: YourWords(words),
@@ -45,11 +69,14 @@ pub fn take_turn(stage: &mut Stage, cx: &mut Context<Stage>) {
         });
         stage.story.you.0.update(cx, |you, cx| you.emplace("", cx));
     }
-    let Some(&Message::You { roll, .. }) = stage.story.messages.last() else {
+    let Some(Message::You { .. }) = stage.story.messages.last() else {
+        if direction.is_some() {
+            trouble_log::raise(stage, Trouble::NothingSaidYet);
+        }
+        cx.notify();
         return;
     };
 
-    let direction = written(&stage.story.direction.words.0, cx).map(DirectionWords);
     let story = shelf_system::take_off_stage(stage, cx).story;
     let turn = Turn {
         world: card_system::world(
@@ -59,16 +86,13 @@ pub fn take_turn(stage: &mut Stage, cx: &mut Context<Stage>) {
             direction.as_ref(),
         ),
         telling: Telling {
-            system_prompt: SystemPrompt(include_str!("story_prompt.txt")),
             character: story.character,
             messages: story.messages,
         },
         vibe: written(&stage.story.vibe.0, cx).map(Vibe),
         direction: direction.clone(),
-        roll,
     };
 
-    stage.troubles.clear();
     stage.open_panel = None;
     stage.stop.lower();
     match stage.orders.try_send(Order::TakeTurn(turn)) {
@@ -107,13 +131,12 @@ pub fn remember_story(stage: &mut Stage, cx: &mut Context<Stage>) {
     let story = shelf_system::take_off_stage(stage, cx).story;
     let memory = Memory {
         telling: Telling {
-            system_prompt: SystemPrompt(include_str!("story_prompt.txt")),
             character: story.character,
             messages: story.messages,
         },
         cards: story.cards,
     };
-    stage.troubles.clear();
+    trouble_log::clear_what_has_passed(stage);
     stage.stop.lower();
     match stage.orders.try_send(Order::Remember(memory)) {
         Ok(()) => set_condition(stage, ModelCondition::Remembering),
@@ -122,17 +145,17 @@ pub fn remember_story(stage: &mut Stage, cx: &mut Context<Stage>) {
     cx.notify();
 }
 
-pub fn leave_the_model(stage: &mut Stage, cx: &mut Context<Stage>) {
+pub fn leave_the_model(stage: &mut Stage, cx: &mut Context<Stage>) -> Result<(), StillRemembering> {
     let Some(model) = &stage.model else {
-        return;
+        return Ok(());
     };
     match model.condition {
+        ModelCondition::Remembering => {
+            trouble_log::clear_what_has_passed(stage);
+            return Err(StillRemembering);
+        }
         ModelCondition::Replying { .. } => {
             give_back_direction(stage, cx);
-            stage.stop.raise();
-            set_condition(stage, ModelCondition::LeavingStory);
-        }
-        ModelCondition::Remembering => {
             stage.stop.raise();
             set_condition(stage, ModelCondition::LeavingStory);
         }
@@ -141,6 +164,7 @@ pub fn leave_the_model(stage: &mut Stage, cx: &mut Context<Stage>) {
         | ModelCondition::LeavingStory
         | ModelCondition::Failed => {}
     }
+    Ok(())
 }
 
 pub fn turn_padlock(stage: &mut Stage, cx: &mut Context<Stage>) {
@@ -192,11 +216,21 @@ pub fn hear_the_model(stage: &mut Stage, news: News, cx: &mut Context<Stage>) {
         News::LlamaLogNotStarted(error) => {
             trouble_log::raise(stage, Trouble::LlamaLogNotStarted(error));
         }
-        News::Loading(percent) => set_condition(stage, ModelCondition::Loading(percent)),
-        News::ModelReady => set_condition(stage, ModelCondition::Ready),
-        News::ModelFailed(error) => {
-            set_condition(stage, ModelCondition::Failed);
-            trouble_log::raise(stage, Trouble::Model(error));
+        News::Loading { load, percent } => {
+            if is_the_chosen(load, stage) {
+                set_condition(stage, ModelCondition::Loading(percent));
+            }
+        }
+        News::ModelReady(load) => {
+            if is_the_chosen(load, stage) {
+                set_condition(stage, ModelCondition::Ready);
+            }
+        }
+        News::ModelFailed { load, error } => {
+            if is_the_chosen(load, stage) {
+                set_condition(stage, ModelCondition::Failed);
+                trouble_log::raise(stage, Trouble::Model(error));
+            }
         }
         News::Wrote(words) => match &stage.model {
             Some(Model {
@@ -222,13 +256,16 @@ pub fn hear_the_model(stage: &mut Stage, news: News, cx: &mut Context<Stage>) {
             finish(stage);
             save(stage, cx);
         }
-        News::Remembered(cards) => {
+        News::Remembered(written) => {
             if let Some(Model {
                 condition: ModelCondition::Remembering,
                 ..
             }) = stage.model
             {
-                card_system::remember(stage, cards, cx);
+                card_system::remember(stage, written.cards, cx);
+                for card in written.not_understood {
+                    trouble_log::raise(stage, Trouble::CardNotUnderstood(card));
+                }
             }
             finish(stage);
         }
@@ -236,8 +273,15 @@ pub fn hear_the_model(stage: &mut Stage, news: News, cx: &mut Context<Stage>) {
         News::TurnFailed(error) => {
             give_back_direction(stage, cx);
             finish(stage);
+            if let TurnError::StoryIsFull { .. } = error {
+                give_back_your_words(stage, cx);
+            }
             trouble_log::raise(stage, Trouble::Turn(error));
             save(stage, cx);
+        }
+        News::RememberingFailed(error) => {
+            finish(stage);
+            trouble_log::raise(stage, Trouble::Remembering(error));
         }
     }
     cx.notify();
@@ -245,12 +289,19 @@ pub fn hear_the_model(stage: &mut Stage, news: News, cx: &mut Context<Stage>) {
 
 pub fn hear_the_saving(stage: &mut Stage, news: SavingNews, cx: &mut Context<Stage>) {
     match news {
-        SavingNews::Saved => stage
-            .troubles
-            .retain(|trouble| !matches!(trouble, Trouble::StoryNotSaved(_))),
+        SavingNews::Saved => stage.troubles.retain(|trouble| {
+            !matches!(
+                trouble,
+                Trouble::StoryNotSaved(_) | Trouble::ClosingLosesWriting(_)
+            )
+        }),
         SavingNews::NotSaved(error) => trouble_log::raise(stage, Trouble::StoryNotSaved(error)),
     }
     cx.notify();
+}
+
+fn is_the_chosen(load: LoadId, stage: &Stage) -> bool {
+    stage.model.as_ref().is_some_and(|model| model.load == load)
 }
 
 fn finish(stage: &mut Stage) {
@@ -285,10 +336,55 @@ fn write_down(stage: &mut Stage, words: CharacterWords) {
 }
 
 pub fn save(stage: &mut Stage, cx: &Context<Stage>) {
-    let story = shelf_system::take_off_stage(stage, cx);
-    if stage.story_files.try_send(story).is_err() {
+    let order = SavingOrder {
+        story: shelf_system::take_off_stage(stage, cx),
+        answer: None,
+    };
+    if stage.story_files.try_send(order).is_err() {
         saving_thread_ended(stage);
     }
+}
+
+pub fn close(stage: &mut Stage, cx: &mut Context<Stage>) -> Closing {
+    let was_asked = stage.troubles.iter().any(|trouble| {
+        matches!(
+            trouble,
+            Trouble::ClosingLosesWriting(_) | Trouble::ClosingStopsRemembering
+        )
+    });
+    if was_asked {
+        return Closing::Now;
+    }
+
+    let (answer, saved) = async_channel::bounded(1);
+    let order = SavingOrder {
+        story: shelf_system::take_off_stage(stage, cx),
+        answer: Some(answer),
+    };
+    let not_saved = match stage.story_files.try_send(order) {
+        Ok(()) => match saved.recv_blocking() {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(NotSaved::Because(error)),
+            Err(_) => Some(NotSaved::SavingThreadEnded),
+        },
+        Err(_) => Some(NotSaved::SavingThreadEnded),
+    };
+    if let Some(not_saved) = not_saved {
+        trouble_log::raise(stage, Trouble::ClosingLosesWriting(not_saved));
+        cx.notify();
+        return Closing::NotYet;
+    }
+
+    if let Some(Model {
+        condition: ModelCondition::Remembering,
+        ..
+    }) = stage.model
+    {
+        trouble_log::raise(stage, Trouble::ClosingStopsRemembering);
+        cx.notify();
+        return Closing::NotYet;
+    }
+    Closing::Now
 }
 
 pub fn saving_thread_ended(stage: &mut Stage) {
@@ -343,6 +439,26 @@ fn give_back_direction(stage: &Stage, cx: &mut Context<Stage>) {
     if words.read(cx).as_str() != direction.0 {
         words.update(cx, |words, cx| words.emplace(&direction.0, cx));
     }
+}
+
+fn give_back_your_words(stage: &mut Stage, cx: &mut Context<Stage>) {
+    let words = match stage.story.messages.pop() {
+        Some(Message::You { words, .. }) => words,
+        Some(character @ Message::Character { .. }) => {
+            stage.story.messages.push(character);
+            return;
+        }
+        None => return,
+    };
+    stage.story.you.0.update(cx, |you, cx| {
+        let written_since = you.as_str().to_owned();
+        let both = if written_since.is_empty() {
+            words.0
+        } else {
+            format!("{}\n{written_since}", words.0)
+        };
+        you.emplace(&both, cx);
+    });
 }
 
 fn written(field: &Entity<EditableTextState>, cx: &Context<Stage>) -> Option<String> {

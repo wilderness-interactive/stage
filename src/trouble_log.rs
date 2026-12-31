@@ -3,23 +3,32 @@ use std::{fmt::Display, panic, time::SystemTime};
 use crate::{
     files::{self, FileError},
     stage::Stage,
-    trouble::Trouble,
+    trouble::{self, Trouble},
 };
+
+pub const LOG: &str = "stage.log";
 
 const SECONDS_IN_A_DAY: u64 = 86_400;
 
 pub fn raise(stage: &mut Stage, trouble: Trouble) {
-    stage.troubles.push(match write(&trouble) {
-        Ok(()) => trouble,
-        Err(error) => Trouble::NotLogged {
-            trouble: Box::new(trouble),
-            error,
-        },
-    });
+    let written = write(&trouble);
+    stage.troubles.push(trouble);
+    if let Err(error) = written
+        && !stage
+            .troubles
+            .iter()
+            .any(|trouble| matches!(trouble, Trouble::LogNotWritten(_)))
+    {
+        stage.troubles.push(Trouble::LogNotWritten(error));
+    }
+}
+
+pub fn clear_what_has_passed(stage: &mut Stage) {
+    stage.troubles.retain(trouble::is_still_true);
 }
 
 pub fn write(happened: &impl Display) -> Result<(), FileError> {
-    let log = files::stage_folder()?.join("stage.log");
+    let log = files::stage_folder()?.join(LOG);
     files::add_line(&log, &format!("{} {happened}", now()))
 }
 
@@ -27,7 +36,7 @@ pub fn write_down_crashes() {
     let usual = panic::take_hook();
     panic::set_hook(Box::new(move |crash| {
         if let Err(error) = write(crash) {
-            eprintln!("The crash is not in stage.log. {error}");
+            eprintln!("The crash is not in {LOG}. {error}");
         }
         usual(crash);
     }));
@@ -38,7 +47,7 @@ fn now() -> String {
         return "[before 1970]".to_owned();
     };
     let seconds = since_1970.as_secs();
-    let (year, month, day) = date(seconds / SECONDS_IN_A_DAY);
+    let Date { year, month, day } = date(seconds / SECONDS_IN_A_DAY);
     let time = seconds % SECONDS_IN_A_DAY;
     format!(
         "[{year}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC]",
@@ -48,7 +57,13 @@ fn now() -> String {
     )
 }
 
-fn date(mut days: u64) -> (u64, u64, u64) {
+struct Date {
+    year: u64,
+    month: u64,
+    day: u64,
+}
+
+fn date(mut days: u64) -> Date {
     let mut year = 1970;
     while days >= days_in_year(year) {
         days -= days_in_year(year);
@@ -59,7 +74,11 @@ fn date(mut days: u64) -> (u64, u64, u64) {
         days -= days_in_month(year, month);
         month += 1;
     }
-    (year, month, days + 1)
+    Date {
+        year,
+        month,
+        day: days + 1,
+    }
 }
 
 fn days_in_year(year: u64) -> u64 {

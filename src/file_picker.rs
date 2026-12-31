@@ -26,7 +26,7 @@ pub fn pick_file(
         let paths = picker
             .await
             .map_err(|_| FilePickerError::ClosedWithoutAnAnswer)?
-            .map_err(|error| FilePickerError::NotOpened(WindowSaid(error.to_string())))?;
+            .map_err(|error| FilePickerError::NotOpened(WindowSaid(format!("{error:#}"))))?;
         Ok(match paths.and_then(|paths| paths.into_iter().next()) {
             Some(path) => Picked::File(path),
             None => Picked::Nothing,

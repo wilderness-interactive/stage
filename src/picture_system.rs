@@ -3,19 +3,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gpui::Context;
+use gpui::{Context, Image, ImageFormat};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     file_picker::{Picked, pick_file},
-    files::{self, FileError},
+    files::{self, FileError, StageFolder},
     play_system,
     stage::Stage,
-    trouble::{PictureNotAdded, Trouble},
+    trouble::{PictureNotAdded, PictureSaid, Trouble},
     trouble_log,
 };
-
-const KINDS_OF_PICTURE: [&str; 6] = ["jpg", "jpeg", "png", "webp", "gif", "bmp"];
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct PictureFileName(pub String);
@@ -32,10 +30,10 @@ impl PictureShelf {
 }
 
 pub fn open_shelf() -> Result<PictureShelf, FileError> {
-    let folder = files::folder_in_stage("pictures")?;
+    let folder = files::folder_in_stage(StageFolder::Pictures)?;
     let mut pictures: Vec<_> = files::files_in(&folder)?
         .iter()
-        .filter(|path| is_a_picture(path))
+        .filter(|path| kind_of_picture(path).is_some())
         .filter_map(|path| path.file_name())
         .map(|name| PictureFileName(name.to_string_lossy().into_owned()))
         .collect();
@@ -68,7 +66,7 @@ pub fn add_picture(cx: &mut Context<Stage>) {
         stage
             .update(cx, |stage, cx| {
                 match picked {
-                    Ok(Picked::File(path)) => match copy_onto_shelf(stage, &path) {
+                    Ok(Picked::File(path)) => match copy_onto_shelf(stage, &path, cx) {
                         Ok(picture) => {
                             stage
                                 .troubles
@@ -87,28 +85,41 @@ pub fn add_picture(cx: &mut Context<Stage>) {
     .detach();
 }
 
-fn copy_onto_shelf(stage: &mut Stage, from: &Path) -> Result<PictureFileName, PictureNotAdded> {
+fn copy_onto_shelf(
+    stage: &mut Stage,
+    from: &Path,
+    cx: &Context<Stage>,
+) -> Result<PictureFileName, PictureNotAdded> {
     let Some(kind) = kind_of_picture(from) else {
-        return Err(PictureNotAdded::NotAPicture(from.to_owned()));
+        return Err(PictureNotAdded::NotAKindStageShows(from.to_owned()));
     };
+    let bytes = files::read(from).map_err(PictureNotAdded::NotCopied)?;
+    let picture = Image::from_bytes(kind, bytes);
+    picture.to_image_data(cx.svg_renderer()).map_err(|error| {
+        PictureNotAdded::NotReadAsAPicture {
+            path: from.to_owned(),
+            said: PictureSaid(format!("{error:#}")),
+        }
+    })?;
+
     let Some(shelf) = &mut stage.picture_shelf else {
         return Err(PictureNotAdded::NoPictureShelf);
     };
-
-    let picture = PictureFileName(format!(
-        "{:016x}.{kind}",
-        RandomState::new().build_hasher().finish()
+    let name = PictureFileName(format!(
+        "{:016x}.{}",
+        RandomState::new().build_hasher().finish(),
+        from.extension().unwrap_or_default().display()
     ));
-    files::copy(from, &shelf.path(&picture)).map_err(PictureNotAdded::NotCopied)?;
-    shelf.pictures.push(picture.clone());
-    Ok(picture)
+    put_on_shelf(shelf, name, &picture.bytes).map_err(PictureNotAdded::NotCopied)
 }
 
-fn is_a_picture(path: &Path) -> bool {
-    kind_of_picture(path).is_some()
-}
-
-fn kind_of_picture(path: &Path) -> Option<&'static str> {
-    let kind = path.extension()?.to_str()?.to_lowercase();
-    KINDS_OF_PICTURE.into_iter().find(|known| *known == kind)
+fn kind_of_picture(path: &Path) -> Option<ImageFormat> {
+    match path.extension()?.to_str()?.to_lowercase().as_str() {
+        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
+        "png" => Some(ImageFormat::Png),
+        "webp" => Some(ImageFormat::Webp),
+        "gif" => Some(ImageFormat::Gif),
+        "bmp" => Some(ImageFormat::Bmp),
+        _ => None,
+    }
 }

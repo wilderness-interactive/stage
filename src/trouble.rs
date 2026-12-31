@@ -3,13 +3,19 @@ use std::{fmt, path::PathBuf};
 use tracing::subscriber::SetGlobalDefaultError;
 
 use crate::{
+    card::CardNotUnderstood,
     files::FileError,
-    model_error::{ModelError, TurnError},
+    model_error::{ModelError, RememberingError, TurnError},
+    trouble_log::LOG,
 };
 
 pub enum Trouble {
     Model(ModelError),
     Turn(TurnError),
+    Remembering(RememberingError),
+    CardNotUnderstood(CardNotUnderstood),
+    StillRemembering,
+    NothingSaidYet,
     LlamaLogNotStarted(SetGlobalDefaultError),
     ModelThreadEnded,
     FilePickerNotOpened(FilePickerError),
@@ -19,14 +25,18 @@ pub enum Trouble {
     StoryNotOpened(StoryNotOpened),
     StoryNotSaved(FileError),
     SavingThreadEnded,
+    ClosingLosesWriting(NotSaved),
+    ClosingStopsRemembering,
     PicturesNotOpened(FileError),
     PictureNotAdded(PictureNotAdded),
     NotLocked(FileError),
     WindowNotOpened(WindowSaid),
-    NotLogged {
-        trouble: Box<Trouble>,
-        error: FileError,
-    },
+    LogNotWritten(FileError),
+}
+
+pub enum NotSaved {
+    Because(FileError),
+    SavingThreadEnded,
 }
 
 pub struct WindowSaid(pub String);
@@ -55,9 +65,39 @@ pub enum StoryNotOpened {
 }
 
 pub enum PictureNotAdded {
-    NotAPicture(PathBuf),
+    NotAKindStageShows(PathBuf),
+    NotReadAsAPicture { path: PathBuf, said: PictureSaid },
     NoPictureShelf,
     NotCopied(FileError),
+}
+
+pub struct PictureSaid(pub String);
+
+pub fn is_still_true(trouble: &Trouble) -> bool {
+    match trouble {
+        Trouble::ModelThreadEnded
+        | Trouble::StoryNotSaved(_)
+        | Trouble::SavingThreadEnded
+        | Trouble::NotLocked(_)
+        | Trouble::LogNotWritten(_) => true,
+        Trouble::Model(_)
+        | Trouble::Turn(_)
+        | Trouble::Remembering(_)
+        | Trouble::CardNotUnderstood(_)
+        | Trouble::StillRemembering
+        | Trouble::NothingSaidYet
+        | Trouble::LlamaLogNotStarted(_)
+        | Trouble::FilePickerNotOpened(_)
+        | Trouble::ModelNotRemembered(_)
+        | Trouble::RememberedModelNotRead(_)
+        | Trouble::ShelfNotOpened(_)
+        | Trouble::StoryNotOpened(_)
+        | Trouble::ClosingLosesWriting(_)
+        | Trouble::ClosingStopsRemembering
+        | Trouble::PicturesNotOpened(_)
+        | Trouble::PictureNotAdded(_)
+        | Trouble::WindowNotOpened(_) => false,
+    }
 }
 
 impl fmt::Display for Trouble {
@@ -65,12 +105,24 @@ impl fmt::Display for Trouble {
         match self {
             Trouble::Model(error) => write!(f, "{error}"),
             Trouble::Turn(error) => write!(f, "{error}"),
+            Trouble::Remembering(error) => write!(f, "{error}"),
+            Trouble::CardNotUnderstood(CardNotUnderstood(first_line)) => write!(
+                f,
+                "The model wrote a card Stage could not read, so it was left out. It began: {first_line}"
+            ),
+            Trouble::StillRemembering => f.write_str(
+                "The model is still writing down what everybody knows. Wait until it has finished, or press Stop.",
+            ),
+            Trouble::NothingSaidYet => {
+                f.write_str("Say or do something first, and the direction goes with it.")
+            }
             Trouble::LlamaLogNotStarted(error) => write!(
                 f,
                 "The model still works, but if it fails, Stage will not be able to say why: {error}"
             ),
-            Trouble::ModelThreadEnded => f.write_str(
-                "The part of Stage that runs the model has stopped. Your story is saved. Close Stage and open it again. The reason is in stage.log.",
+            Trouble::ModelThreadEnded => write!(
+                f,
+                "The part of Stage that runs the model has stopped. Close Stage and open it again. The reason is in {LOG}."
             ),
             Trouble::FilePickerNotOpened(FilePickerError::NotOpened(said)) => {
                 write!(f, "The file picker did not open: {}", said.0)
@@ -94,12 +146,30 @@ impl fmt::Display for Trouble {
             Trouble::StoryNotSaved(error) => {
                 write!(f, "The story is not saved yet, and Stage keeps trying. {error}")
             }
-            Trouble::SavingThreadEnded => f.write_str(
-                "Stage has stopped saving. Copy anything you want to keep, then close Stage and open it again. The reason is in stage.log.",
+            Trouble::SavingThreadEnded => write!(
+                f,
+                "Stage has stopped saving. Press Story, then Copy this story, and keep it somewhere else. Then close Stage and open it again. The reason is in {LOG}."
+            ),
+            Trouble::ClosingLosesWriting(not_saved) => {
+                f.write_str(
+                    "This story is not saved, so closing Stage now would lose what you wrote last. To keep it, press Story, then Copy this story. To close anyway, close Stage again.",
+                )?;
+                match not_saved {
+                    NotSaved::Because(error) => write!(f, " {error}"),
+                    NotSaved::SavingThreadEnded => write!(f, " The reason is in {LOG}."),
+                }
+            }
+            Trouble::ClosingStopsRemembering => f.write_str(
+                "The model is still writing down what everybody knows. Wait until it has finished, or close Stage again to close without it.",
             ),
             Trouble::PicturesNotOpened(error) => write!(f, "The pictures did not open. {error}"),
-            Trouble::PictureNotAdded(PictureNotAdded::NotAPicture(path)) => {
-                write!(f, "{} is not a kind of picture Stage can show.", path.display())
+            Trouble::PictureNotAdded(PictureNotAdded::NotAKindStageShows(path)) => write!(
+                f,
+                "{} is not a kind of picture Stage can show. It can show jpg, png, webp, gif and bmp.",
+                path.display()
+            ),
+            Trouble::PictureNotAdded(PictureNotAdded::NotReadAsAPicture { path, said }) => {
+                write!(f, "{} could not be read as a picture: {}", path.display(), said.0)
             }
             Trouble::PictureNotAdded(PictureNotAdded::NoPictureShelf) => f.write_str(
                 "The picture was not added, because the pictures did not open when Stage did.",
@@ -112,8 +182,8 @@ impl fmt::Display for Trouble {
                 "Stage works, but do not open it twice at once, because it cannot tell. {error}"
             ),
             Trouble::WindowNotOpened(said) => write!(f, "The window did not open: {}", said.0),
-            Trouble::NotLogged { trouble, error } => {
-                write!(f, "{trouble}\nThis is not in stage.log. {error}")
+            Trouble::LogNotWritten(error) => {
+                write!(f, "What goes wrong is not being written down in {LOG}. {error}")
             }
         }
     }

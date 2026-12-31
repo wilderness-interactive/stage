@@ -5,7 +5,7 @@ use gpui::{
     Pixels, Rgba, SharedString, Stateful, StyledText, Window, actions, div, img, linear_color_stop,
     linear_gradient, prelude::*, px, rgb_to_hsla, rgba,
 };
-use gpui_ce_elements::editable_text::{EditableTextState, text_area, text_input};
+use gpui_ce_elements::editable_text::{EditableTextState, text_area};
 
 use crate::{
     card_system, model_picker, picture_system, play_system, shelf_system,
@@ -53,6 +53,8 @@ const UNLOCKED: Icon = Icon("\u{E785}");
 
 actions!(stage, [Say]);
 
+pub const TALKING: &str = "Talking"; // where Enter sends, and Shift+Enter starts a new line
+
 pub struct StageWindow {
     pub stage: Entity<Stage>,
 }
@@ -98,6 +100,7 @@ impl Render for StageWindow {
             );
 
         let boxes = div()
+            .key_context(TALKING)
             .w(COLUMN)
             .flex()
             .items_end()
@@ -123,7 +126,6 @@ impl Render for StageWindow {
             .child(self.shelf_chip(stage, Panel::Stories, "Story", cx));
 
         div()
-            .key_context("Stage")
             .on_action(cx.listener(|window, _: &Say, _, cx| {
                 window.stage.update(cx, play_system::take_turn);
             }))
@@ -216,7 +218,7 @@ impl StageWindow {
         writing_box(px(456.0))
             .child(
                 div().flex_1().min_w_0().child(
-                    text_input(writing_id("you", stage))
+                    text_area(writing_id("you", stage))
                         .state(stage.story.you.0.downgrade())
                         .placeholder("You")
                         .placeholder_color(QUIET.paint())
@@ -248,7 +250,7 @@ impl StageWindow {
         writing_box(px(304.0))
             .child(
                 div().flex_1().min_w_0().child(
-                    text_input(writing_id("direction", stage))
+                    text_area(writing_id("direction", stage))
                         .state(stage.story.direction.words.0.downgrade())
                         .placeholder("Direction")
                         .placeholder_color(QUIET.paint())
@@ -273,11 +275,14 @@ impl StageWindow {
                 let path = &model.path.0;
                 let file = path.file_stem().unwrap_or(path.as_os_str());
                 let condition = match model.condition {
-                    ModelCondition::Loading(percent) => Some(format!("loading {}%", percent.0)),
+                    ModelCondition::Loading(percent) => Some(format!("loading {percent}")),
                     ModelCondition::Failed => Some("not loaded".to_owned()),
-                    ModelCondition::Ready
-                    | ModelCondition::Replying { .. }
-                    | ModelCondition::LeavingStory => None,
+                    ModelCondition::Ready => None,
+                    ModelCondition::Replying { .. } => match stage.story.messages.last() {
+                        Some(Message::You { .. }) => Some("thinking".to_owned()),
+                        Some(Message::Character { .. }) | None => None,
+                    },
+                    ModelCondition::LeavingStory => Some("stopping".to_owned()),
                     ModelCondition::Remembering => Some("remembering".to_owned()),
                 };
                 (file.to_string_lossy().into_owned(), condition)
@@ -336,7 +341,8 @@ impl StageWindow {
     ) -> impl IntoElement + use<> {
         let is_open = match stage.open_panel {
             Some(Panel::Card(_)) => panel == Panel::World,
-            open_panel => open_panel == Some(panel),
+            Some(open) => open == panel,
+            None => false,
         };
 
         chip(name)
@@ -421,7 +427,11 @@ impl StageWindow {
             let introduction = card.introduction.0.read(cx).as_str().trim().to_owned();
 
             shelf_row(("card", id.0))
-                .child(div().truncate().child(names))
+                .child(if names.is_empty() {
+                    quiet_line("No name yet, so Muse only ever sees the introduction")
+                } else {
+                    div().truncate().child(names)
+                })
                 .child(quiet_line(introduction))
                 .on_click(cx.listener(move |stage_window, _, window, cx| {
                     stage_window.stage.update(cx, |stage, cx| {
@@ -466,7 +476,6 @@ impl StageWindow {
         });
 
         panel_list("card")
-            .on_action(cx.listener(|_, _: &Say, _, _| {})) // Enter in a card's line does not send
             .child(back)
             .child(card_line(
                 ("names", id.0),
@@ -526,7 +535,8 @@ impl StageWindow {
                     img(shelf.path(picture))
                         .size_full()
                         .rounded(px(7.0))
-                        .object_fit(ObjectFit::Cover),
+                        .object_fit(ObjectFit::Cover)
+                        .with_fallback(|| quiet_line("Did not open").into_any_element()),
                 )
                 .on_click(cx.listener(move |stage_window, _, _, cx| {
                     stage_window.stage.update(cx, |stage, cx| {
@@ -560,6 +570,18 @@ impl StageWindow {
                 });
             }));
 
+        let copy = (!stage.story.messages.is_empty()).then(|| {
+            shelf_row("copy story")
+                .child(
+                    div()
+                        .text_color(TERRACOTTA.paint())
+                        .child("Copy this story"),
+                )
+                .on_click(cx.listener(|stage_window, _, _, cx| {
+                    stage_window.stage.update(cx, shelf_system::copy_story);
+                }))
+        });
+
         let stories = stage.shelf.iter().map(|shelved| {
             let character = shelved.story.character.0.trim().replace('\n', " ");
             let last_words = match shelved.story.messages.last() {
@@ -579,7 +601,10 @@ impl StageWindow {
                 }))
         });
 
-        panel_list("shelf").child(new_story).children(stories)
+        panel_list("shelf")
+            .child(new_story)
+            .children(copy)
+            .children(stories)
     }
 }
 
@@ -607,8 +632,11 @@ fn quiet_line(words: impl Into<SharedString>) -> gpui::Div {
 fn hung_picture(stage: &Stage) -> Option<impl IntoElement + use<>> {
     let picture = stage.story.picture.as_ref()?;
     let shelf = stage.picture_shelf.as_ref()?;
-    let not_opened: SharedString =
-        format!("{} did not open.", shelf.path(picture).display()).into();
+    let not_opened: SharedString = format!(
+        "{} did not open. The file may be damaged or gone.",
+        shelf.path(picture).display()
+    )
+    .into();
     Some(
         img(shelf.path(picture))
             .absolute()
@@ -658,7 +686,7 @@ fn card_line(
     placeholder: &'static str,
 ) -> impl IntoElement + use<> {
     div().px(px(12.0)).py(px(8.0)).child(
-        text_input(id)
+        text_area(id)
             .state(words.downgrade())
             .placeholder(placeholder)
             .placeholder_color(QUIET.paint())

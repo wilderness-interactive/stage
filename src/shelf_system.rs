@@ -1,17 +1,26 @@
-use gpui::{Context, Entity, Focusable, Window, prelude::*};
+use gpui::{ClipboardItem, Context, Entity, Focusable, Window, prelude::*};
 use gpui_ce_elements::editable_text::{EditableTextState, StringStorage, TextChanged};
 
 use crate::{
-    card_system, play_system,
+    card_system,
+    play_system::{self, StillRemembering},
     stage::{CharacterBox, Direction, DirectionBox, Padlock, Stage, StoryOnStage, VibeBox, YouBox},
     story_file::{self, ShelvedStory, Story, StoryFileName},
-    turn::{Character, DirectionWords, Vibe, YourWords},
+    trouble::Trouble,
+    trouble_log,
+    turn::{Character, DirectionWords, Message, Vibe, YourWords},
 };
 
 pub fn start_new_story(stage: &mut Stage, window: &mut Window, cx: &mut Context<Stage>) {
     if stage.story.messages.is_empty() {
         stage.open_panel = None;
         window.focus(&stage.story.you.0.focus_handle(cx), cx);
+        cx.notify();
+        return;
+    }
+
+    if let Err(StillRemembering) = play_system::leave_the_model(stage, cx) {
+        trouble_log::raise(stage, Trouble::StillRemembering);
         cx.notify();
         return;
     }
@@ -36,6 +45,12 @@ pub fn open_story(
     window: &mut Window,
     cx: &mut Context<Stage>,
 ) {
+    if let Err(StillRemembering) = play_system::leave_the_model(stage, cx) {
+        trouble_log::raise(stage, Trouble::StillRemembering);
+        cx.notify();
+        return;
+    }
+
     if let Some(place) = stage
         .shelf
         .iter()
@@ -52,18 +67,34 @@ fn change_story(
     window: &mut Window,
     cx: &mut Context<Stage>,
 ) {
-    play_system::leave_the_model(stage, cx);
     play_system::save(stage, cx);
     let left = take_off_stage(stage, cx);
     stage.shelf.insert(0, left);
 
     stage.story = put_on_stage(next, cx);
-    stage.troubles.clear();
+    trouble_log::clear_what_has_passed(stage);
     stage.open_panel = None;
     play_system::save(stage, cx);
 
     window.focus(&stage.story.you.0.focus_handle(cx), cx);
     stage.story_scroll.scroll_to_bottom();
+    cx.notify();
+}
+
+pub fn copy_story(stage: &mut Stage, cx: &mut Context<Stage>) {
+    let mut copy = String::new();
+    for message in &stage.story.messages {
+        match message {
+            Message::You { words, .. } => copy.push_str(&format!("You: {}\n\n", words.0)),
+            Message::Character { words } => copy.push_str(&format!("{}\n\n", words.0)),
+        }
+    }
+    let not_sent = stage.story.you.0.read(cx).as_str();
+    if !not_sent.is_empty() {
+        copy.push_str(&format!("You: {not_sent}\n"));
+    }
+    cx.write_to_clipboard(ClipboardItem::new_string(copy));
+    stage.open_panel = None;
     cx.notify();
 }
 

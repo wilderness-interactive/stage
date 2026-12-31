@@ -16,7 +16,10 @@ pub enum ModelError {
         path: PathBuf,
         error: io::Error,
     },
-    NotAModel(PathBuf),
+    NotAModel {
+        path: PathBuf,
+        llama_said: LlamaSaid,
+    },
     DidNotLoad {
         path: PathBuf,
         error: LlamaModelLoadError,
@@ -32,10 +35,27 @@ pub enum ModelError {
 
 pub enum TurnError {
     NoModelLoaded,
-    StoryIsFull {
+    StoryIsFull { story: Tokens, held: Tokens },
+    RanOutOfRoom { held: Tokens },
+    SaidNothing,
+    Stumbled(Stumble),
+}
+
+pub enum RememberingError {
+    NoModelLoaded,
+    TooMuchToRead {
         story: Tokens,
+        cards: Tokens,
         held: Tokens,
     },
+    RanOutOfRoom {
+        held: Tokens,
+    },
+    WroteNoCards,
+    Stumbled(Stumble),
+}
+
+pub enum Stumble {
     TokenDidNotFit {
         place: Place,
         error: BatchAddError,
@@ -48,11 +68,6 @@ pub enum TurnError {
     WordsDidNotFit {
         place: Place,
     },
-    RanOutOfRoom {
-        held: Tokens,
-    },
-    SaidNothing,
-    WroteNoCards,
     EndOfStoryNotKept(StateSeqError),
     EndOfStoryNotReturnedTo(StateSeqError),
     WhatCameAfterNotTakenOut(KvCacheConversionError),
@@ -65,9 +80,9 @@ impl fmt::Display for ModelError {
             ModelError::FileNotOpened { path, error } => {
                 write!(f, "{} did not open: {error}", path.display())
             }
-            ModelError::NotAModel(path) => write!(
+            ModelError::NotAModel { path, llama_said } => write!(
                 f,
-                "{} is not a model Stage can read. It needs a .gguf file.",
+                "{} is not a model Stage can read. It needs a .gguf file, whole. {llama_said}",
                 path.display()
             ),
             ModelError::DidNotLoad {
@@ -97,22 +112,8 @@ impl fmt::Display for TurnError {
             }
             TurnError::StoryIsFull { story, held } => write!(
                 f,
-                "This story is {story} long, and with what else has to go in, that is all the model's {held} can hold. Press World, then Remember this story, and start a new one. Everybody will still know you."
+                "With what you just wrote, this story is {story} long, and the model holds {held} with everything else that has to go in. Your words are back in their box. If they are very long, make them shorter. If the story is, press World, then Remember this story, and when that has finished, start a new one. Everybody will still know you."
             ),
-            TurnError::TokenDidNotFit { place, error } => {
-                write!(f, "The story did not fit at {place}: {error}")
-            }
-            TurnError::ReadingStopped {
-                place,
-                error,
-                llama_said,
-            } => write!(
-                f,
-                "The model stopped reading at {place}: {error}. {llama_said}"
-            ),
-            TurnError::WordsDidNotFit { place } => {
-                write!(f, "The model's words at {place} could not be read as text.")
-            }
             TurnError::RanOutOfRoom { held } => write!(
                 f,
                 "The model ran out of room in the middle of a sentence, at {held}. What it said is kept."
@@ -120,19 +121,64 @@ impl fmt::Display for TurnError {
             TurnError::SaidNothing => f.write_str(
                 "The model finished its turn without saying anything. Send again to let it try once more.",
             ),
-            TurnError::WroteNoCards => f.write_str(
-                "The model did not write any cards. Press Remember this story to let it try once more.",
-            ),
-            TurnError::EndOfStoryNotKept(error) => write!(
-                f,
-                "The model's place at the end of the story was not kept: {error}"
-            ),
-            TurnError::EndOfStoryNotReturnedTo(error) => {
-                write!(f, "The model did not return to the end of the story: {error}")
+            TurnError::Stumbled(stumble) => write!(f, "{stumble} Anything it had said is kept. Send again, or say something else, to go on."),
+        }
+    }
+}
+
+impl fmt::Display for RememberingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RememberingError::NoModelLoaded => {
+                f.write_str("No model is loaded, so nobody can remember this story. Choose a model.")
             }
-            TurnError::WhatCameAfterNotTakenOut(error) => write!(
+            RememberingError::TooMuchToRead { story, cards, held } => write!(
                 f,
-                "The vibe and the rest were not taken out after the reply, so the model is reading the story again from the start: {error}"
+                "The story was not remembered. It is {story} long and its cards are {cards}, and the model holds {held}. Make some of the cards shorter, and press Remember this story again."
+            ),
+            RememberingError::RanOutOfRoom { held } => write!(
+                f,
+                "The story was not remembered. The model ran out of room at {held}, before it had written every card. Press Remember this story to let it try once more."
+            ),
+            RememberingError::WroteNoCards => f.write_str(
+                "The model wrote no cards. Either nobody has learned anything new, or it is worth pressing Remember this story once more.",
+            ),
+            RememberingError::Stumbled(stumble) => write!(
+                f,
+                "The story was not remembered. {stumble} Press Remember this story to let it try once more."
+            ),
+        }
+    }
+}
+
+impl fmt::Display for Stumble {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Stumble::TokenDidNotFit { place, error } => {
+                write!(f, "The story did not fit at {place}: {error}.")
+            }
+            Stumble::ReadingStopped {
+                place,
+                error,
+                llama_said,
+            } => write!(
+                f,
+                "The model stopped reading at {place}: {error}. {llama_said}."
+            ),
+            Stumble::WordsDidNotFit { place } => {
+                write!(f, "The model's words at {place} could not be read as text.")
+            }
+            Stumble::EndOfStoryNotKept(error) => write!(
+                f,
+                "The model's place at the end of the story was not kept: {error}."
+            ),
+            Stumble::EndOfStoryNotReturnedTo(error) => write!(
+                f,
+                "The model did not return to the end of the story: {error}."
+            ),
+            Stumble::WhatCameAfterNotTakenOut(error) => write!(
+                f,
+                "What came after the story was not taken out, so the model will read the story again from the start: {error}."
             ),
         }
     }

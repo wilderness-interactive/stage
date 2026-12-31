@@ -22,11 +22,11 @@ Morwenna, who keeps a lighthouse on her own. In other apps, Jake says one thing 
 
 **The dice.** In a World War I story, everything Jake tried was 100% successful, which spoiled it. With the dice switched on, Stage rolls one each time he says something, and the character has to play it: what he tries can go badly wrong, fail, half work, cost him, work, or go better than it should. The roll is made by Stage and never by the model, and it shows on his message. Switched off, nothing is rolled.
 
-**The world.** A card for each person or place, with their name and anything else they are called, an introduction, and everything else about them. The introduction on every card is always given to the model, so that it can bring somebody in by itself. The whole card is given only when one of its names is in the last four messages, in the direction or in the character. Remember this story has the model write down what everybody now knows and remembers. Everything a card said before is kept, and can be put back.
+**The world.** A card for each person or place, with their name and anything else they are called, an introduction, and everything else about them. The introduction on every card is always given to the model, so that it can bring somebody in by itself. The whole card is given only when one of its names is in the last four messages, in the direction or in the character. A card with no name yet still gives its introduction. Remember this story has the model write down what everybody now knows and remembers, and Stage does not leave the story until it has finished or been stopped. Everything a card said before is kept, and can be put back.
 
 **The picture.** One behind each story, as Moescape has it. A picture that is added is copied into Stage's own folder.
 
-**The shelf.** The Story button opens it. Every story has its own file, and Stage opens on the one played last. Only one Stage can be open at a time, so two windows never write over the same story. A new story starts with the character, the vibe, the world and the picture that were there, so people remember the player from one story to the next.
+**The shelf.** The Story button opens it. Copy this story puts the whole of the open one on the clipboard. Every story has its own file, and Stage opens on the one played last. Only one Stage can be open at a time, so two windows never write over the same story. A new story starts with the character, the vibe, the world and the picture that were there, so people remember the player from one story to the next.
 
 ## How it reaches the model
 

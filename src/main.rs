@@ -25,19 +25,20 @@ mod window;
 use std::{fs::File, thread};
 
 use gpui::{
-    App, Bounds, Context, Entity, Focusable, KeyBinding, QuitMode, ScrollHandle, TitlebarOptions,
-    WindowBounds, WindowOptions, prelude::*, px, size,
+    App, Bounds, Context, Entity, Focusable, KeyBinding, Pixels, QuitMode, ScrollHandle, Size,
+    TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
 };
-use gpui_ce_elements::editable_text::actions::{DEFAULT_INPUT_CONTEXT, default_bindings};
+use gpui_ce_elements::editable_text::actions::{DEFAULT_INPUT_CONTEXT, Enter, default_bindings};
 
 use crate::{
     files::Lock,
     picture_system::{PictureFileName, PictureShelf},
+    play_system::Closing,
     stage::Stage,
     stop_signal::StopSignal,
     story_file::ShelvedStory,
     trouble::{PictureNotAdded, Trouble, WindowSaid},
-    window::{AlreadyOpenWindow, Say, StageWindow},
+    window::{AlreadyOpenWindow, Say, StageWindow, TALKING},
 };
 
 fn main() {
@@ -47,7 +48,11 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             cx.bind_keys(default_bindings().as_keybindings(Some(DEFAULT_INPUT_CONTEXT)));
-            cx.bind_keys([KeyBinding::new("enter", Say, Some("Stage"))]);
+            let in_a_talking_box = format!("{TALKING} > {DEFAULT_INPUT_CONTEXT}");
+            cx.bind_keys([
+                KeyBinding::new("enter", Say, Some(&in_a_talking_box)),
+                KeyBinding::new("shift-enter", Enter, Some(&in_a_talking_box)),
+            ]);
 
             let lock =
                 files::stage_folder().and_then(|folder| files::lock(&folder.join("stage.lock")));
@@ -65,9 +70,9 @@ fn open_stage(mut lock: Option<File>, troubles: Vec<Trouble>, cx: &mut App) {
     let (orders, orders_to_the_model) = async_channel::unbounded();
     let (news_from_the_model, model_news) = async_channel::unbounded();
     let model_stop = stop.clone();
-    thread::spawn(move || {
+    let mut playing = Some(thread::spawn(move || {
         model_system::run(orders_to_the_model, news_from_the_model, model_stop).ok() // the window has closed
-    });
+    }));
 
     let (story_files, stories_to_save) = async_channel::unbounded();
     let (news_from_saving, saving_news) = async_channel::unbounded();
@@ -166,9 +171,14 @@ fn open_stage(mut lock: Option<File>, troubles: Vec<Trouble>, cx: &mut App) {
         stage_at_quit.update(cx, |stage, cx| {
             play_system::save(stage, cx);
             stage.story_files.close();
+            stage.stop.raise();
+            stage.orders.close();
         });
         if let Some(saving) = saving.take() {
-            saving.join().ok(); // a crash in it is already in stage.log
+            saving.join().ok(); // a crash in it is already in the log
+        }
+        if let Some(playing) = playing.take() {
+            playing.join().ok(); // the graphics driver crashes if Stage ends while it still holds the model
         }
         lock.take();
         async {}
@@ -200,37 +210,47 @@ fn open_first_story(
 }
 
 fn open_window(stage: Entity<Stage>, cx: &mut App) {
-    let opened = cx.open_window(window_options(1200.0, 900.0, cx), |window, cx| {
-        window.focus(&stage.read(cx).story.you.0.focus_handle(cx), cx);
-        cx.new(|cx: &mut Context<StageWindow>| {
-            cx.observe(&stage, |_, _, cx| cx.notify()).detach();
-            StageWindow { stage }
-        })
-    });
+    let opened = cx.open_window(
+        window_options(size(px(1200.0), px(900.0)), cx),
+        |window, cx| {
+            let closing = stage.clone();
+            window.on_window_should_close(cx, move |_, cx| {
+                match closing.update(cx, play_system::close) {
+                    Closing::Now => true,
+                    Closing::NotYet => false,
+                }
+            });
+            window.focus(&stage.read(cx).story.you.0.focus_handle(cx), cx);
+            cx.new(|cx: &mut Context<StageWindow>| {
+                cx.observe(&stage, |_, _, cx| cx.notify()).detach();
+                StageWindow { stage }
+            })
+        },
+    );
     if let Err(error) = opened {
-        window_not_opened(WindowSaid(error.to_string()), cx);
+        window_not_opened(WindowSaid(format!("{error:#}")), cx);
     }
 }
 
 fn open_already_open_window(cx: &mut App) {
-    let opened = cx.open_window(window_options(420.0, 160.0, cx), |_, cx| {
+    let opened = cx.open_window(window_options(size(px(420.0), px(160.0)), cx), |_, cx| {
         cx.new(|_| AlreadyOpenWindow)
     });
     if let Err(error) = opened {
-        window_not_opened(WindowSaid(error.to_string()), cx);
+        window_not_opened(WindowSaid(format!("{error:#}")), cx);
     }
 }
 
 fn window_not_opened(said: WindowSaid, cx: &mut App) {
     let trouble = Trouble::WindowNotOpened(said);
     if let Err(error) = trouble_log::write(&trouble) {
-        eprintln!("{trouble}\nThis is not in stage.log. {error}");
+        eprintln!("{trouble}\nThis is not in {}. {error}", trouble_log::LOG);
     }
     cx.quit();
 }
 
-fn window_options(width: f32, height: f32, cx: &App) -> WindowOptions {
-    let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+fn window_options(size: Size<Pixels>, cx: &App) -> WindowOptions {
+    let bounds = Bounds::centered(None, size, cx);
     WindowOptions::new()
         .window_bounds(Some(WindowBounds::Windowed(bounds)))
         .titlebar(Some(TitlebarOptions {

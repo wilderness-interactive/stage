@@ -39,4 +39,18 @@ impl fmt::Display for Place {
 }
 
 #[derive(Clone, Copy)]
-pub struct Percent(pub u8);
+pub struct Percent(u8);
+
+impl Percent {
+    pub const NONE: Percent = Percent(0);
+
+    pub fn of_the_way(progress: f32) -> Percent {
+        Percent((progress.clamp(0.0, 1.0) * 100.0) as u8)
+    }
+}
+
+impl fmt::Display for Percent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}%", self.0)
+    }
+}

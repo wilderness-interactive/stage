@@ -2,8 +2,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::card::{Card, World};
 
-pub struct SystemPrompt(pub &'static str);
-
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Character(pub String);
 
@@ -20,7 +18,6 @@ pub struct YourWords(pub String);
 pub struct CharacterWords(pub String);
 
 pub struct Telling {
-    pub system_prompt: SystemPrompt,
     pub character: Character,
     pub messages: Vec<Message>,
 }
@@ -35,7 +32,6 @@ pub struct Turn {
     pub world: World,
     pub vibe: Option<Vibe>,
     pub direction: Option<DirectionWords>,
-    pub roll: Option<Roll>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

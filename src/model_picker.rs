@@ -1,3 +1,5 @@
+use std::hash::{BuildHasher, Hasher, RandomState};
+
 use gpui::Context;
 use serde::{Deserialize, Serialize};
 
@@ -5,8 +7,8 @@ use crate::{
     file_picker::{Picked, pick_file},
     files::{self, FileAct, FileError},
     model_system::Order,
-    play_system,
-    stage::{Model, ModelCondition, ModelPath, Stage},
+    play_system::{self, StillRemembering},
+    stage::{LoadId, Model, ModelCondition, ModelPath, Stage},
     tokens::Percent,
     trouble::{RememberedModelError, Trouble},
     trouble_log,
@@ -26,14 +28,19 @@ pub fn choose_model(cx: &mut Context<Stage>) {
         stage
             .update(cx, |stage, cx| {
                 match picked {
-                    Ok(Picked::File(path)) => {
-                        let path = ModelPath(path);
-                        let remembered = remember(&path);
-                        load(stage, path, cx);
-                        if let Err(error) = remembered {
-                            trouble_log::raise(stage, Trouble::ModelNotRemembered(error));
+                    Ok(Picked::File(path)) => match play_system::leave_the_model(stage, cx) {
+                        Ok(()) => {
+                            let path = ModelPath(path);
+                            let remembered = remember(&path);
+                            load(stage, path, cx);
+                            if let Err(error) = remembered {
+                                trouble_log::raise(stage, Trouble::ModelNotRemembered(error));
+                            }
                         }
-                    }
+                        Err(StillRemembering) => {
+                            trouble_log::raise(stage, Trouble::StillRemembering);
+                        }
+                    },
                     Ok(Picked::Nothing) => {}
                     Err(error) => trouble_log::raise(stage, Trouble::FilePickerNotOpened(error)),
                 }
@@ -45,13 +52,18 @@ pub fn choose_model(cx: &mut Context<Stage>) {
 }
 
 pub fn load(stage: &mut Stage, path: ModelPath, cx: &mut Context<Stage>) {
-    play_system::leave_the_model(stage, cx);
-    match stage.orders.try_send(Order::LoadModel(path.clone())) {
+    let load = LoadId(RandomState::new().build_hasher().finish());
+    let order = Order::LoadModel {
+        load,
+        path: path.clone(),
+    };
+    match stage.orders.try_send(order) {
         Ok(()) => {
-            stage.troubles.clear();
+            trouble_log::clear_what_has_passed(stage);
             stage.model = Some(Model {
+                load,
                 path,
-                condition: ModelCondition::Loading(Percent(0)),
+                condition: ModelCondition::Loading(Percent::NONE),
             });
         }
         Err(_) => play_system::model_thread_ended(stage, cx),
@@ -62,10 +74,9 @@ pub fn remembered() -> Result<Option<ModelPath>, RememberedModelError> {
     let path = files::stage_folder()
         .map_err(RememberedModelError::NotRead)?
         .join(REMEMBERED);
-    if !path.exists() {
+    let Some(file) = files::read_if_there(&path).map_err(RememberedModelError::NotRead)? else {
         return Ok(None);
-    }
-    let file = files::read(&path).map_err(RememberedModelError::NotRead)?;
+    };
     let remembered: Remembered =
         serde_json::from_slice(&file).map_err(RememberedModelError::NotUnderstood)?;
     Ok(Some(remembered.model))

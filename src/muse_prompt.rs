@@ -1,10 +1,12 @@
 use llama_cpp_2::{token::LlamaToken, vocab::LlamaVocab};
 
 use crate::{
-    card::{Card, CardWords, Introduction},
+    card::{Card, CardNotUnderstood, CardWords, Introduction, WrittenCards},
     card_system,
     turn::{Memory, Message, Roll, Telling, Turn},
 };
+
+const SYSTEM_PROMPT: &str = include_str!("story_prompt.txt");
 
 const BEFORE_THE_SYSTEM_PROMPT: &str =
     "You are an open source large language model trained by Meta Superintelligence Labs
@@ -48,7 +50,7 @@ pub fn write_story(vocab: &LlamaVocab, telling: &Telling) -> Vec<LlamaToken> {
 
     let system = format!(
         "{BEFORE_THE_SYSTEM_PROMPT}\n\n{}\n\n{}\n\n{AFTER_THE_CHARACTER}",
-        telling.system_prompt.0.trim(),
+        SYSTEM_PROMPT.trim(),
         telling.character.0.trim()
     );
     write_message(vocab, &mut prompt, Role::System, &system);
@@ -72,11 +74,13 @@ pub fn write_after_the_story(vocab: &LlamaVocab, turn: &Turn) -> Vec<LlamaToken>
         let mut world =
             "Others in this world. Bring one in when the story calls for them:".to_owned();
         for card in &turn.world.elsewhere {
-            world.push_str(&format!(
-                "\n- {}: {}",
-                card_system::names_in_a_line(&card.names),
-                card.introduction.0.trim()
-            ));
+            let names = card_system::names_in_a_line(&card.names);
+            let introduction = card.introduction.0.trim();
+            if names.is_empty() {
+                world.push_str(&format!("\n- {introduction}"));
+            } else {
+                world.push_str(&format!("\n- {names}: {introduction}"));
+            }
         }
         write_message(vocab, &mut prompt, Role::System, &world);
     }
@@ -94,7 +98,10 @@ pub fn write_after_the_story(vocab: &LlamaVocab, turn: &Turn) -> Vec<LlamaToken>
     if let Some(direction) = &turn.direction {
         write_message(vocab, &mut prompt, Role::System, &direction.0);
     }
-    if let Some(roll) = turn.roll {
+    if let Some(Message::You {
+        roll: Some(roll), ..
+    }) = turn.telling.messages.last()
+    {
         let outcome = match roll {
             Roll::One => {
                 "goes badly wrong: they do not get what they were after, and they are worse off than before"
@@ -138,9 +145,11 @@ What they are like. Then what they now know and remember about the user's person
 
 Keep everything a card already says, unless the story changed it. A card is at most 120 words. Write the cards and nothing else."##
         .to_owned();
-    if !memory.cards.is_empty() {
+    let mut named = memory.cards.iter().filter(|card| !card.names.is_empty());
+    if let Some(first) = named.next() {
         request.push_str("\n\nThe cards so far:");
-        for card in &memory.cards {
+        request.push_str(&whole_card(first));
+        for card in named {
             request.push_str(&whole_card(card));
         }
     }
@@ -151,24 +160,31 @@ Keep everything a card already says, unless the story changed it. A card is at m
     prompt
 }
 
-pub fn read_cards(written: &str) -> Vec<Card> {
-    let from_the_first_line = format!("\n{written}");
-    from_the_first_line
-        .split("\n## ")
-        .skip(1)
-        .filter_map(|card| {
-            let (names, about) = card.trim().split_once('\n')?;
-            let names = card_system::names_from_a_line(names);
-            let about = about.trim();
-            let (introduction, words) = about.split_once('\n').unwrap_or((about, ""));
-            (!names.is_empty() && !introduction.is_empty()).then(|| Card {
+pub fn read_cards(written: &str) -> WrittenCards {
+    let mut read = WrittenCards {
+        cards: Vec::new(),
+        not_understood: Vec::new(),
+    };
+    for card in format!("\n{written}").split("\n## ").skip(1) {
+        let card = card.trim();
+        let (names, about) = card.split_once('\n').unwrap_or((card, ""));
+        let about = about.trim();
+        let (introduction, words) = about.split_once('\n').unwrap_or((about, ""));
+        let names = card_system::names_from_a_line(names);
+        if names.is_empty() || introduction.is_empty() {
+            let first_line = card.lines().next().unwrap_or_default();
+            read.not_understood
+                .push(CardNotUnderstood(first_line.to_owned()));
+        } else {
+            read.cards.push(Card {
                 names,
                 introduction: Introduction(introduction.trim().to_owned()),
                 words: CardWords(words.trim().to_owned()),
                 earlier: Vec::new(),
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    read
 }
 
 fn whole_card(card: &Card) -> String {

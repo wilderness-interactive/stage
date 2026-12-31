@@ -19,9 +19,13 @@ pub enum FileAct {
     LookInFolder,
     Read,
     Write,
-    Replace,
-    Copy,
+    MoveTo(PathBuf),
     Lock,
+}
+
+pub enum StageFolder {
+    Stories,
+    Pictures,
 }
 
 pub enum Lock {
@@ -36,16 +40,17 @@ impl fmt::Display for FileError {
                 f.write_str("Windows gave no APPDATA folder, which is where Stage keeps its files")
             }
             FileError::Failed { act, path, error } => {
-                let act = match act {
-                    FileAct::MakeFolder => "make the folder",
-                    FileAct::LookInFolder => "look in the folder",
-                    FileAct::Read => "read",
-                    FileAct::Write => "write",
-                    FileAct::Replace => "replace the old file with",
-                    FileAct::Copy => "copy",
-                    FileAct::Lock => "lock",
-                };
-                write!(f, "Stage could not {act} {}: {error}", path.display())
+                let path = path.display();
+                f.write_str("Stage could not ")?;
+                match act {
+                    FileAct::MakeFolder => write!(f, "make the folder {path}")?,
+                    FileAct::LookInFolder => write!(f, "look in the folder {path}")?,
+                    FileAct::Read => write!(f, "read {path}")?,
+                    FileAct::Write => write!(f, "write {path}")?,
+                    FileAct::MoveTo(to) => write!(f, "move {path} to {}", to.display())?,
+                    FileAct::Lock => write!(f, "lock {path}")?,
+                }
+                write!(f, ": {error}")
             }
         }
     }
@@ -59,8 +64,11 @@ pub fn stage_folder() -> Result<PathBuf, FileError> {
     Ok(folder)
 }
 
-pub fn folder_in_stage(name: &str) -> Result<PathBuf, FileError> {
-    let folder = stage_folder()?.join(name);
+pub fn folder_in_stage(folder: StageFolder) -> Result<PathBuf, FileError> {
+    let folder = stage_folder()?.join(match folder {
+        StageFolder::Stories => "stories",
+        StageFolder::Pictures => "pictures",
+    });
     make_folder(&folder)?;
     Ok(folder)
 }
@@ -76,6 +84,14 @@ pub fn files_in(folder: &Path) -> Result<Vec<PathBuf>, FileError> {
 
 pub fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     fs::read(path).map_err(|error| failed(FileAct::Read, path, error))
+}
+
+pub fn read_if_there(path: &Path) -> Result<Option<Vec<u8>>, FileError> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(failed(FileAct::Read, path, error)),
+    }
 }
 
 pub fn write(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
@@ -94,13 +110,7 @@ pub fn write_whole_then_replace(path: &Path, bytes: &[u8]) -> Result<(), FileErr
 }
 
 pub fn rename(from: &Path, to: &Path) -> Result<(), FileError> {
-    fs::rename(from, to).map_err(|error| failed(FileAct::Replace, from, error))
-}
-
-pub fn copy(from: &Path, to: &Path) -> Result<(), FileError> {
-    fs::copy(from, to)
-        .map(|_| ())
-        .map_err(|error| failed(FileAct::Copy, from, error))
+    fs::rename(from, to).map_err(|error| failed(FileAct::MoveTo(to.to_owned()), from, error))
 }
 
 pub fn add_line(path: &Path, line: &str) -> Result<(), FileError> {

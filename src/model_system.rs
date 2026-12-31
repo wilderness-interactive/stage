@@ -23,49 +23,58 @@ use llama_cpp_2::{
     vocab::LlamaVocab,
 };
 
-use crate::stage::ModelPath;
+use tracing::subscriber::SetGlobalDefaultError;
+
 use crate::{
-    card::Card,
+    card::WrittenCards,
     llama_log,
-    model_error::{ModelError, TurnError},
+    model_error::{ModelError, RememberingError, Stumble, TurnError},
     muse_prompt::{self, Heading, Mark, Part},
+    stage::{LoadId, ModelPath},
     stop_signal::StopSignal,
     tokens::{Percent, Place, Tokens},
     turn::{CharacterWords, Memory, Turn},
 };
-use tracing::subscriber::SetGlobalDefaultError;
 
 const CONTEXT: Tokens = Tokens(65_536);
 const READ_AT_ONCE: Tokens = Tokens(128); // 512 takes 385 MiB more of the graphics card
 const KEPT_FOR_THE_REPLY: Tokens = Tokens(4_096);
 const KEPT_FOR_REMEMBERING: Tokens = Tokens(12_288);
-const STORY: i32 = 0; // llama.cpp's sequence id
 
-const TOP_K: i32 = 64;
-const TOP_P: f32 = 0.95;
-const TEMPERATURE: f32 = 1.0;
-const FEWEST_WORDS_TO_PICK_FROM: usize = 1;
+struct SequenceId(i32);
+struct TopK(i32);
+struct TopP(f32);
+struct Temperature(f32);
+struct FewestToPickFrom(usize);
+
+const STORY: SequenceId = SequenceId(0);
+const TOP_K: TopK = TopK(64);
+const TOP_P: TopP = TopP(0.95);
+const TEMPERATURE: Temperature = Temperature(1.0);
+const FEWEST_TO_PICK_FROM: FewestToPickFrom = FewestToPickFrom(1);
 
 pub enum Order {
-    LoadModel(ModelPath),
+    LoadModel { load: LoadId, path: ModelPath },
     TakeTurn(Turn),
     Remember(Memory),
 }
 
 pub enum News {
     LlamaLogNotStarted(SetGlobalDefaultError),
-    Loading(Percent),
-    ModelReady,
-    ModelFailed(ModelError),
+    Loading { load: LoadId, percent: Percent },
+    ModelReady(LoadId),
+    ModelFailed { load: LoadId, error: ModelError },
     Wrote(CharacterWords),
     ReplyFinished,
-    Remembered(Vec<Card>),
-    StoppedRemembering,
     TurnFailed(TurnError),
+    Remembered(WrittenCards),
+    StoppedRemembering,
+    RememberingFailed(RememberingError),
 }
 
 enum Ending {
     Finished,
+    SaidNothing,
     Stopped,
     RanOutOfRoom,
     NobodyListening,
@@ -98,20 +107,34 @@ pub fn run(
     if let Err(error) = llama_log::start() {
         news.send_blocking(News::LlamaLogNotStarted(error))?;
     }
-    let backend = match LlamaBackend::init() {
-        Ok(backend) => backend,
-        Err(error) => {
-            news.send_blocking(News::ModelFailed(ModelError::LlamaDidNotStart(error)))?;
-            return Ok(());
-        }
-    };
 
     let mut order = orders.recv_blocking()?;
+    let backend = loop {
+        match LlamaBackend::init() {
+            Ok(backend) => break backend,
+            Err(error) => news.send_blocking(match order {
+                Order::LoadModel { load, .. } => News::ModelFailed {
+                    load,
+                    error: ModelError::LlamaDidNotStart(error),
+                },
+                Order::TakeTurn(_) => News::TurnFailed(TurnError::NoModelLoaded),
+                Order::Remember(_) => News::RememberingFailed(RememberingError::NoModelLoaded),
+            })?,
+        }
+        order = orders.recv_blocking()?;
+    };
+
     loop {
         order = match order {
-            Order::LoadModel(path) => play_with_model(&backend, &path.0, &orders, &news, &stop)?,
-            Order::TakeTurn(_) | Order::Remember(_) => {
+            Order::LoadModel { load, path } => {
+                play_with_model(&backend, load, &path.0, &orders, &news, &stop)?
+            }
+            Order::TakeTurn(_) => {
                 news.send_blocking(News::TurnFailed(TurnError::NoModelLoaded))?;
+                orders.recv_blocking()?
+            }
+            Order::Remember(_) => {
+                news.send_blocking(News::RememberingFailed(RememberingError::NoModelLoaded))?;
                 orders.recv_blocking()?
             }
         };
@@ -120,6 +143,7 @@ pub fn run(
 
 fn play_with_model(
     backend: &LlamaBackend,
+    load: LoadId,
     path: &Path,
     orders: &Receiver<Order>,
     news: &Sender<News>,
@@ -128,26 +152,34 @@ fn play_with_model(
     llama_log::take_errors();
 
     if let Err(error) = File::open(path) {
-        news.send_blocking(News::ModelFailed(ModelError::FileNotOpened {
-            path: path.to_owned(),
-            error,
-        }))?;
+        let path = path.to_owned();
+        let error = ModelError::FileNotOpened { path, error };
+        news.send_blocking(News::ModelFailed { load, error })?;
         return Ok(orders.recv_blocking()?);
     }
     let Some(file) = GgufContext::from_file(path) else {
-        news.send_blocking(News::ModelFailed(ModelError::NotAModel(path.to_owned())))?;
+        let error = ModelError::NotAModel {
+            path: path.to_owned(),
+            llama_said: llama_log::take_errors(),
+        };
+        news.send_blocking(News::ModelFailed { load, error })?;
         return Ok(orders.recv_blocking()?);
     };
     let tokenizer = file.val_str(file.find_key("tokenizer.ggml.pre"));
 
     let loading_news = news.clone();
+    let newer_orders = orders.clone();
     // Windows keeps a mapped file in memory after it has been copied to the graphics card
     let mut model_params = pin!(
         LlamaModelParams::default()
             .with_use_mmap(false)
             .with_progress_callback(move |progress| {
-                let percent = Percent((progress * 100.0) as u8);
-                loading_news.send_blocking(News::Loading(percent)).is_ok()
+                let percent = Percent::of_the_way(progress);
+                newer_orders.is_empty()
+                    && !newer_orders.is_closed()
+                    && loading_news
+                        .send_blocking(News::Loading { load, percent })
+                        .is_ok()
             })
     );
     if tokenizer == Some("inkling2") {
@@ -163,11 +195,14 @@ fn play_with_model(
     let model = match LlamaModel::load_from_file(backend, path, &model_params) {
         Ok(model) => model,
         Err(error) => {
-            news.send_blocking(News::ModelFailed(ModelError::DidNotLoad {
-                path: path.to_owned(),
-                error,
-                llama_said: llama_log::take_errors(),
-            }))?;
+            if orders.is_empty() {
+                let error = ModelError::DidNotLoad {
+                    path: path.to_owned(),
+                    error,
+                    llama_said: llama_log::take_errors(),
+                };
+                news.send_blocking(News::ModelFailed { load, error })?;
+            }
             return Ok(orders.recv_blocking()?);
         }
     };
@@ -180,39 +215,34 @@ fn play_with_model(
     let mut context = match model.new_context(backend, context_params) {
         Ok(context) => context,
         Err(error) => {
-            news.send_blocking(News::ModelFailed(ModelError::NoRoomMadeForAStory {
+            let error = ModelError::NoRoomMadeForAStory {
                 path: path.to_owned(),
                 tokens: CONTEXT,
                 error,
                 llama_said: llama_log::take_errors(),
-            }))?;
+            };
+            news.send_blocking(News::ModelFailed { load, error })?;
             return Ok(orders.recv_blocking()?);
         }
     };
 
     let vocab = model.vocab();
     let mut story_read = Vec::new();
-    news.send_blocking(News::ModelReady)?;
+    news.send_blocking(News::ModelReady(load))?;
 
     loop {
         let finished = match orders.recv_blocking()? {
-            Order::LoadModel(path) => return Ok(Order::LoadModel(path)),
+            Order::LoadModel { load, path } => return Ok(Order::LoadModel { load, path }),
             Order::TakeTurn(turn) => {
                 take_turn(&mut context, &vocab, &mut story_read, &turn, news, stop)
+                    .unwrap_or_else(News::TurnFailed)
             }
             Order::Remember(memory) => {
                 remember(&mut context, &vocab, &mut story_read, &memory, stop)
+                    .unwrap_or_else(News::RememberingFailed)
             }
         };
-
-        match finished {
-            Ok(finished) => news.send_blocking(finished)?,
-            Err(error) => {
-                context.clear_kv_cache();
-                story_read.clear();
-                news.send_blocking(News::TurnFailed(error))?;
-            }
-        }
+        news.send_blocking(finished)?;
     }
 }
 
@@ -227,23 +257,23 @@ fn take_turn(
     let story = muse_prompt::write_story(vocab, &turn.telling);
     let after = muse_prompt::write_after_the_story(vocab, turn);
 
-    check_room_for(&story, &after, KEPT_FOR_THE_REPLY.and(KEPT_FOR_REMEMBERING))?;
+    let kept_free = KEPT_FOR_THE_REPLY.and(KEPT_FOR_REMEMBERING);
+    if Tokens(story.len()).and(Tokens(after.len())).and(kept_free) > CONTEXT {
+        return Err(TurnError::StoryIsFull {
+            story: Tokens(story.len()),
+            held: CONTEXT,
+        });
+    }
 
-    let ending =
-        read_story_and_speak(
-            context,
-            vocab,
-            story_read,
-            &story,
-            &after,
-            stop,
-            |words| match news.send_blocking(News::Wrote(words)) {
-                Ok(()) => Listener::StillHere,
-                Err(_) => Listener::Gone,
-            },
-        )?;
-    match ending {
+    let hear = |words| match news.send_blocking(News::Wrote(words)) {
+        Ok(()) => Listener::StillHere,
+        Err(_) => Listener::Gone,
+    };
+    match read_story_and_speak(context, vocab, story_read, &story, &after, stop, hear)
+        .map_err(TurnError::Stumbled)?
+    {
         Ending::Finished | Ending::Stopped | Ending::NobodyListening => Ok(News::ReplyFinished),
+        Ending::SaidNothing => Err(TurnError::SaidNothing),
         Ending::RanOutOfRoom => Err(TurnError::RanOutOfRoom { held: CONTEXT }),
     }
 }
@@ -254,44 +284,42 @@ fn remember(
     story_read: &mut Vec<LlamaToken>,
     memory: &Memory,
     stop: &StopSignal,
-) -> Result<News, TurnError> {
+) -> Result<News, RememberingError> {
     let story = muse_prompt::write_story(vocab, &memory.telling);
     let after = muse_prompt::write_memory_after_the_story(vocab, memory);
 
-    check_room_for(&story, &after, KEPT_FOR_THE_REPLY)?;
-
-    let mut written = String::new();
-    let ending = read_story_and_speak(context, vocab, story_read, &story, &after, stop, |words| {
-        written.push_str(&words.0);
-        Listener::StillHere
-    })?;
-    match ending {
-        Ending::Finished => {
-            let cards = muse_prompt::read_cards(&written);
-            if cards.is_empty() {
-                Err(TurnError::WroteNoCards)
-            } else {
-                Ok(News::Remembered(cards))
-            }
-        }
-        Ending::Stopped | Ending::NobodyListening => Ok(News::StoppedRemembering),
-        Ending::RanOutOfRoom => Err(TurnError::RanOutOfRoom { held: CONTEXT }),
-    }
-}
-
-fn check_room_for(
-    story: &[LlamaToken],
-    after: &[LlamaToken],
-    kept_free: Tokens,
-) -> Result<(), TurnError> {
-    let story = Tokens(story.len());
-    if story.and(Tokens(after.len())).and(kept_free) > CONTEXT {
-        return Err(TurnError::StoryIsFull {
-            story,
+    if Tokens(story.len())
+        .and(Tokens(after.len()))
+        .and(KEPT_FOR_THE_REPLY)
+        > CONTEXT
+    {
+        return Err(RememberingError::TooMuchToRead {
+            story: Tokens(story.len()),
+            cards: Tokens(after.len()),
             held: CONTEXT,
         });
     }
-    Ok(())
+
+    let mut written = String::new();
+    let hear = |words: CharacterWords| {
+        written.push_str(&words.0);
+        Listener::StillHere
+    };
+    match read_story_and_speak(context, vocab, story_read, &story, &after, stop, hear)
+        .map_err(RememberingError::Stumbled)?
+    {
+        Ending::Finished => {
+            let written = muse_prompt::read_cards(&written);
+            if written.cards.is_empty() && written.not_understood.is_empty() {
+                Err(RememberingError::WroteNoCards)
+            } else {
+                Ok(News::Remembered(written))
+            }
+        }
+        Ending::SaidNothing => Err(RememberingError::WroteNoCards),
+        Ending::Stopped | Ending::NobodyListening => Ok(News::StoppedRemembering),
+        Ending::RanOutOfRoom => Err(RememberingError::RanOutOfRoom { held: CONTEXT }),
+    }
 }
 
 fn read_story_and_speak(
@@ -302,7 +330,7 @@ fn read_story_and_speak(
     after: &[LlamaToken],
     stop: &StopSignal,
     hear: impl FnMut(CharacterWords) -> Listener,
-) -> Result<Ending, TurnError> {
+) -> Result<Ending, Stumble> {
     if !story.starts_with(story_read) {
         context.clear_kv_cache();
         story_read.clear();
@@ -312,13 +340,17 @@ fn read_story_and_speak(
         if stop.is_raised() {
             return Ok(Ending::Stopped);
         }
-        read(context, piece, Place::after(Tokens(story_read.len())))?;
+        if let Err(stumble) = read(context, piece, Place::after(Tokens(story_read.len()))) {
+            context.clear_kv_cache();
+            story_read.clear();
+            return Err(stumble);
+        }
         story_read.extend_from_slice(piece);
     }
 
     let end_of_story = context
-        .state_seq_get(STORY, LlamaStateSeqFlags::PARTIAL_ONLY)
-        .map_err(TurnError::EndOfStoryNotKept)?;
+        .state_seq_get(STORY.0, LlamaStateSeqFlags::PARTIAL_ONLY)
+        .map_err(Stumble::EndOfStoryNotKept)?;
 
     let spoken = speak(
         context,
@@ -327,15 +359,23 @@ fn read_story_and_speak(
         Place::after(Tokens(story_read.len())),
         stop,
         hear,
-    )?;
+    );
 
-    context
-        .state_seq_set(&end_of_story, STORY)
-        .map_err(TurnError::EndOfStoryNotReturnedTo)?;
-    context
-        .kv_cache_seq_rm(STORY, Some(story_read.len() as u32), None)
-        .map_err(TurnError::WhatCameAfterNotTakenOut)?;
+    let returned = context
+        .state_seq_set(&end_of_story, STORY.0)
+        .map_err(Stumble::EndOfStoryNotReturnedTo)
+        .and_then(|_| {
+            context
+                .kv_cache_seq_rm(STORY.0, Some(story_read.len() as u32), None)
+                .map_err(Stumble::WhatCameAfterNotTakenOut)
+        });
+    if returned.is_err() || spoken.is_err() {
+        context.clear_kv_cache();
+        story_read.clear();
+    }
 
+    let spoken = spoken?;
+    returned?;
     Ok(spoken)
 }
 
@@ -346,7 +386,7 @@ fn speak(
     end_of_story: Place,
     stop: &StopSignal,
     mut hear: impl FnMut(CharacterWords) -> Listener,
-) -> Result<Ending, TurnError> {
+) -> Result<Ending, Stumble> {
     let mut place = end_of_story;
     for piece in after.chunks(READ_AT_ONCE.0) {
         if stop.is_raised() {
@@ -357,9 +397,9 @@ fn speak(
     }
 
     let mut sampler = LlamaSampler::chain_simple([
-        LlamaSampler::top_k(TOP_K),
-        LlamaSampler::top_p(TOP_P, FEWEST_WORDS_TO_PICK_FROM),
-        LlamaSampler::temp(TEMPERATURE),
+        LlamaSampler::top_k(TOP_K.0),
+        LlamaSampler::top_p(TOP_P.0, FEWEST_TO_PICK_FROM.0),
+        LlamaSampler::temp(TEMPERATURE.0),
         LlamaSampler::dist(RandomState::new().build_hasher().finish() as u32),
     ]);
     let mut letters = encoding_rs::UTF_8.new_decoder_without_bom_handling();
@@ -372,18 +412,18 @@ fn speak(
         }
         let token = sampler.sample(context, -1);
         if vocab.is_eog(token) {
-            return if spoke {
-                Ok(Ending::Finished)
+            return Ok(if spoke {
+                Ending::Finished
             } else {
-                Err(TurnError::SaidNothing)
-            };
+                Ending::SaidNothing
+            });
         }
 
         let bytes = vocab.token_to_piece(token, true, None);
         let mut words = String::with_capacity(bytes.len() * 3 + 3);
         let (written, _, _) = letters.decode_to_string(&bytes, &mut words, false);
         if let CoderResult::OutputFull = written {
-            return Err(TurnError::WordsDidNotFit { place });
+            return Err(Stumble::WordsDidNotFit { place });
         }
         match (&mut part, muse_prompt::mark(&words)) {
             (_, Some(Mark::Start)) => part = Part::Heading(Heading(String::new())),
@@ -409,18 +449,18 @@ fn speak(
     Ok(Ending::RanOutOfRoom)
 }
 
-fn read(context: &mut LlamaContext, tokens: &[LlamaToken], start: Place) -> Result<(), TurnError> {
+fn read(context: &mut LlamaContext, tokens: &[LlamaToken], start: Place) -> Result<(), Stumble> {
     let mut batch = LlamaBatch::new(tokens.len(), 1);
     for (index, token) in tokens.iter().enumerate() {
         let place = start.further_by(Tokens(index));
         let last = index + 1 == tokens.len();
         batch
-            .add(*token, place.0 as i32, &[STORY], last)
-            .map_err(|error| TurnError::TokenDidNotFit { place, error })?;
+            .add(*token, place.0 as i32, &[STORY.0], last)
+            .map_err(|error| Stumble::TokenDidNotFit { place, error })?;
     }
     context
         .decode(&mut batch)
-        .map_err(|error| TurnError::ReadingStopped {
+        .map_err(|error| Stumble::ReadingStopped {
             place: start,
             error,
             llama_said: llama_log::take_errors(),

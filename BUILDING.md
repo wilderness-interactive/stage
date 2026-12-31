@@ -30,6 +30,9 @@
 - Stop works while the prompt is being read, not only while the reply is being written.
 - Write a story's new file fully before it replaces the old one.
 - Only one Stage is open at a time. It holds a lock on `stage.lock` until it closes.
-- Before Stage closes, it waits for the last save to finish.
+- Before Stage closes, it asks whether the last save worked. If it did not, or if the model is still remembering a story, it stays open once and says so.
+- Before Stage ends, it stops the model and waits for it to come off the graphics card. When it did not wait, the NVIDIA driver crashed.
+- Every order to load a model has its own identity, so that news about the last one is never taken for news about this one.
+- Enter sends from the two boxes at the bottom, and Shift+Enter starts a new line in them.
 - Give a box of text a minimum width as well as a width. The text box in `gpui_ce_elements` 0.3 keeps the last measurement it was asked for, and one of them breaks the words at every space.
 - Stories are saved outside this repository.

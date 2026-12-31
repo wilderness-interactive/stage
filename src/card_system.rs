@@ -33,7 +33,6 @@ pub fn world(
 
     let (in_the_scene, elsewhere) = cards
         .into_iter()
-        .filter(|card| !card.names.is_empty())
         .partition(|card| card.names.iter().any(|name| is_named_in(name, &scene)));
     World {
         in_the_scene,
@@ -171,7 +170,7 @@ pub fn names_in_a_line(names: &[CardName]) -> String {
 }
 
 pub fn names_from_a_line(line: &str) -> Vec<CardName> {
-    line.split(',')
+    line.split([',', '\n'])
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .map(|name| CardName(name.to_owned()))

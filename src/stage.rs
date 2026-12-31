@@ -10,7 +10,7 @@ use crate::{
     model_system::Order,
     picture_system::{PictureFileName, PictureShelf},
     stop_signal::StopSignal,
-    story_file::{ShelvedStory, StoryFileName},
+    story_file::{SavingOrder, ShelvedStory, StoryFileName},
     tokens::Percent,
     trouble::Trouble,
     turn::{DirectionWords, Message},
@@ -25,7 +25,7 @@ pub struct Stage {
     pub open_panel: Option<Panel>,
     pub story_scroll: ScrollHandle,
     pub orders: Sender<Order>,
-    pub story_files: Sender<ShelvedStory>,
+    pub story_files: Sender<SavingOrder>,
     pub stop: StopSignal,
 }
 
@@ -66,7 +66,11 @@ pub struct CardOnStage {
     pub earlier: Vec<EarlierCard>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub struct LoadId(pub u64);
+
 pub struct Model {
+    pub load: LoadId,
     pub path: ModelPath,
     pub condition: ModelCondition,
 }
